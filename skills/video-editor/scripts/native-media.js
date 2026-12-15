@@ -21,6 +21,8 @@
   }
   const audioReader = eval(load("video-editor/native-audio-reader"));
   if (listen && typeof audioReader !== "function") throw new Error("Load the audio reader.");
+  // Return timestamp labels only. The caller decides which samples were seen.
+  const evidence = {frames_us:[], heard_us:[]};
   async function view(parts) {
     for (const p of parts) {
       const key = "video-editor/ref/" + p.media_id;
@@ -38,18 +40,32 @@
       const end = Math.min(p.read_end_us/1e6,meta.duration_seconds);
       if (!(end>start)) throw new Error("Window outside prepared media.");
       const hear = listen && meta.has_audio;
+      const bound = t => Math.min(p.input_duration_us, p.input_origin_us + Math.round(t * 1e6));
+      function label(s) {
+        const frame = /^Frame at ([0-9.]+) seconds/.exec(s);
+        if (frame) {
+          const t = bound(Number(frame[1]));
+          if (t >= start_us && t < end_us) evidence.frames_us.push(t);
+        }
+        const sound = /^Audio samples \[(\d+),\s*(\d+)\) at (\d+) Hz/.exec(s);
+        if (hear && sound && Number(sound[3]) > 0) {
+          const a = Math.max(start_us, bound(sound[1]/sound[3]));
+          const b = Math.min(end_us, bound(sound[2]/sound[3]));
+          if (a < b) evidence.heard_us.push([a,b]);
+        }
+      }
       const args = {source_ref:meta.source_ref,start,end,fps,resolution,
                     modalities:hear?["frames","audio"]:["frames"]};
       text({input_origin_us:p.input_origin_us,requested_file_seconds:[start,end],has_audio:meta.has_audio});
       try {
         if (hear) {
-          const sent = await audioReader(args,review?"review":"select");
+          const sent = await audioReader(args,review?"review":"select",label);
           if (sent === false) store(key,null);
         } else {
           const r = await tools.mcp__codex_apps__video_understanding_video_view(args);
           if (r.isError) throw new Error(r.content[0]?.text || "Frame read failed");
           for (const b of r.content) {
-            if (b.type==="text") text(b.text);
+            if (b.type==="text") { text(b.text); label(b.text); }
             if (b.type==="image") image(b);
           }
         }
@@ -60,4 +76,5 @@
     }
   }
   await view(await prep(false));
+  return evidence;
 })

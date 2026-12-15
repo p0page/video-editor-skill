@@ -2,7 +2,7 @@
 
 A Codex skill for reviewing local video and building editable rough cuts in ChatCut Desktop. It can also pick up an existing timeline after manual edits.
 
-The local survey uses FFmpeg to build overview sheets and locate scene changes, movement and sudden rises in sound level. The model can then inspect short, synchronized video and audio windows. ChatCut handles the project, original media, existing transcripts, timeline operations and rendered previews.
+One model reviews sparse native video windows across the originals, looks closer where action or dialogue matters, and makes the cut in context. Source notes, proxy preparation and risk checks run locally. ChatCut handles the project, original media, existing transcripts, timeline operations and rendered previews.
 
 ## Install on macOS
 
@@ -24,7 +24,13 @@ fi
 
 Open a new Codex conversation and invoke `$video-editor`. For example, ask it to review selected clips and suggest a sequence before changing the timeline. For subsequent edits, point it at the same project. A symlink exposes your local changes immediately, including uncommitted edits.
 
-## Local survey
+## Native viewing and private defaults
+
+The [native reader](skills/video-editor/references/native-audio.md) maps fixed proxy parts back to original time. It samples frames and short sound windows. A sparse pass does not guarantee continuous viewing. `records.py` reuses prior observations without requiring a scan. The editor always receives the originals.
+
+[Editorial defaults](skills/video-editor/references/taste.md) are private to the local account. Confirmed project and genre rules guide the edit. At delivery or a requested export the skill checks for useful feedback. Inferences stay inactive until confirmed. There is no watcher or comparison of manual edits.
+
+## Optional offline inspection
 
 No timeline or external recognition service is required for the following commands. Use a separate working folder for each project. Pass the current input list when refreshing the index.
 
@@ -38,13 +44,13 @@ The [survey guide](skills/video-editor/references/survey.md) describes how to re
 
 ## Cut review
 
-[Join review](skills/video-editor/references/joins.md) compares retained shots with omitted footage, checks whether an action and its response survive the cut, and flags word boundaries, fades and abrupt level changes. The model identifies which moments belong together. The local checker uses existing survey frames, transcript timestamps and cached 20 ms audio levels. It works on a proposed edit and on placements read back from the editor. It never edits the timeline itself.
+[Join review](skills/video-editor/references/joins.md) compares retained shots with omitted footage, checks whether an action and its response survive the cut, and flags word boundaries, fades and abrupt level changes. The model identifies which moments belong together. The local checker uses source ranges, transcript timestamps and cached 20 ms audio levels. It suggests native windows for uncertain joins without a survey dependency. It works on a proposed edit and on placements read back from the editor. It never edits the timeline itself.
 
 ## Privacy and development
 
 - Keep footage, survey output, personal preferences and project records outside this checkout. Survey files contain images and local paths. Observations live under `~/Library/Application Support/video-editor/` and proxies under `~/Library/Caches/chatcut-native-video/`.
 - Native video registration may upload the prepared media, even if the requested viewing window is short. ChatCut import can trigger cloud transcription. For local-only analysis use the local survey commands and avoid these services.
 - Review `git diff --cached` before publishing. The ignore rules do not protect personal text added to a tracked source file. To enable the staged-file check in another clone, run `git config --local core.hooksPath tools` after reviewing [the hook](tools/pre-commit).
-- Run `python3 -B -m unittest discover -s tests` and `node --test tests/audio.test.js` from the repository root. Tests use generated input or mocks and do not touch a real project.
+- Run `python3 -B -m unittest discover -s tests` and `node --test tests/*.test.js` from the repository root. Tests use generated input or mocks and do not touch a real project.
 
 [MIT license](LICENSE). ChatCut and Codex are separate products and are not distributed here.

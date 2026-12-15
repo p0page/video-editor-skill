@@ -100,6 +100,8 @@ def picture_checks(items):
             row['kind'] = 'continuous' if abs(earlier['end_us']-at)<=1 else 'repeat'
         else:
             row['kind'] = 'change' if left else 'opening'
+        if c.get('review_context'):
+            row['review_context'] = True
         checks.append(row)
     return checks
 
@@ -207,6 +209,53 @@ def sound_checks(items, sources, cache):
     return edges, unavailable, [s for s,d in data.items() if not d.words]
 
 
+def crosses_exchange(row, beats):
+    """A removal can split a protected interaction without deleting either anchor."""
+    a, b = row['omitted_us']
+    for beat in beats:
+        start, end = beat['within']
+        if not start < row['frame'] < end:
+            continue
+        steps = [(l,r) for _,src,l,r in beat['steps'] if src == row['source']]
+        if steps and min(l for l,_ in steps) < b and max(r for _,r in steps) > a:
+            return True
+    return False
+
+
+def review_windows(picture, audio, missing, sources, priority):
+    """Source ranges for the native reader. Never open or register the media here."""
+    requests = []
+    rank = {f:i for i,f in enumerate(priority)}
+
+    def add(frame, source, start, end, reason):
+        start = max(0, start)
+        end = min(end, sources.get(source, {}).get('duration_us', end))
+        if end > start:
+            requests.append(dict(frame=frame, source=source, start_us=start, end_us=end, reason=reason))
+
+    for step in missing:
+        a, b = step['required_us']
+        add(None, step['source'], a-SECOND, b+SECOND, 'missing_step')
+    for row in picture:
+        f = row['frame']
+        if f not in rank:
+            continue
+        if row.get('context_risk') and 'omitted_us' in row:
+            a,b = row['omitted_us']
+            add(f, row['source'], a-SECOND, b+SECOND, 'trace_action')
+        elif row.get('context_risk'):
+            if 'previous' in row:
+                t = row['previous_out_us']
+                add(f, row['previous'], t-2*SECOND, t+SECOND, 'outgoing')
+            t = row['in_us']
+            add(f, row['source'], t-SECOND, t+2*SECOND, 'incoming')
+    for edge in audio:
+        if edge['frame'] in rank and edge['risks']:
+            t = edge['source_us']
+            add(edge['frame'], edge['source'], t-2*SECOND, t+2*SECOND, 'sound_'+edge['side'])
+    return sorted(requests, key=lambda r: rank.get(r['frame'], -1))
+
+
 def audit(plan, out, sheets=False):
     out.mkdir(parents=True, exist_ok=True, mode=0o700)
     fps = Fraction(str(plan['fps']))
@@ -218,6 +267,9 @@ def audit(plan, out, sheets=False):
         for clip in track:
             if clip['source'] not in sources:
                 raise ValueError('Unknown source '+clip['source'])
+            length = sources[clip['source']].get('duration_us')
+            if length is not None and (type(length) is not int or clip['end_us'] > length+1):
+                raise ValueError('Placement exceeds source duration: '+clip['source'])
     picture = picture_checks(tracks['picture'])
     runs = {kind:continuous(items) for kind,items in tracks.items()}
     audio, unavailable, unknown = sound_checks(runs['sound'],sources,out)
@@ -235,7 +287,15 @@ def audit(plan, out, sheets=False):
             elif edge['role'] == 'ambient':
                 score -= 2
             queue[f] = max(queue.get(f,-2),score)
+    # Keep all gaps available for inspection. Routine ellipses need no written waiver.
+    for row in picture:
+        gap = 'omitted_us' in row
+        if (row.get('review_context') or row['kind'] == 'repeat' or row.get('spacing_frames') or
+                (gap and crosses_exchange(row, plan.get('beats', [])))):
+            row['context_risk'] = True
+            queue[row['frame']] = max(6, queue.get(row['frame'], 0))
     order = sorted(queue,key=lambda f:(-queue[f], f))
+    windows = review_windows(picture, audio, missing, sources, order)
     pending = []
     decisions = plan.get('decisions',{})
     fingerprints = {}
@@ -255,20 +315,23 @@ def audit(plan, out, sheets=False):
         if not isinstance(note,str) or not note.strip():
             pending.append(dict(id=key, kind=kind, frame=frame))
     for row in picture:
-        if 'omitted_us' in row:
-            require('omission',row,row['frame'],[row['source'],row['previous']])
+        if row.get('context_risk'):
+            ids = [row['source'], row.get('previous', row['source'])]
+            require('omission' if 'omitted_us' in row else 'context',row,row['frame'],ids)
     if sheets:
         make_sheets(picture,sources,out)
     for i,edge in enumerate(audio):
-        if set(edge['risks']) & {'inside_word','fade_on_word','tight_word','unknown_dialogue'}:
+        if set(edge['risks']) & {'inside_word','fade_on_word','tight_word','unknown_dialogue','gap','overlap'}:
             # Include the opposite side so replacing a neighbor invalidates approval.
             pair = audio[i:i+2] if i%2 else audio[max(0,i-1):i+1]
-            require('speech',[edge['side'],pair],edge['frame'],[e['source'] for e in pair])
+            kind = 'spacing' if set(edge['risks']) & {'gap','overlap'} else 'speech'
+            require(kind,[edge['side'],pair],edge['frame'],[e['source'] for e in pair])
     summary = dict(picture_clips=len(tracks['picture']), omissions=sum('omitted_us' in p for p in picture),
                    audio_edges=len(audio), flags=dict(risks), unmeasured_sources=len(unavailable),
                    no_words=len(unknown), beats=len(plan.get('beats',[])), missing_steps=len(missing),
                    review_frames=len(order),pending=len(pending))
-    return dict(summary=summary,pending=pending,missing_steps=missing,review_frames=order,picture=picture,
+    return dict(summary=summary,pending=pending,missing_steps=missing,review_frames=order,
+                native_windows=windows,picture=picture,
                 sound=audio,unmeasured=unavailable,no_words=unknown)
 
 
@@ -277,7 +340,7 @@ if __name__ == '__main__':
     parser.add_argument('plan', type=Path)
     parser.add_argument('--out',required=True,type=Path)
     parser.add_argument('--sheets',action='store_true')
-    parser.add_argument('--check',action='store_true',help='Also fail for unreviewed omissions or speech edges')
+    parser.add_argument('--check',action='store_true',help='Also fail for pending context or speech risks and unmeasured sound')
     args = parser.parse_args()
     result = audit(read_json(args.plan),args.out,args.sheets)
     write_json(args.out/'joins.json',result)

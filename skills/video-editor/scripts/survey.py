@@ -215,10 +215,14 @@ def batch(args):
 
 def observations(report, note=None):
     report = report.resolve()
-    info = read_json(report)
+    return source_notes(read_json(report), note, report.parent)
+
+
+def source_notes(info, note=None, folder=None):
+    """Shared by the native reader and offline surveys. Never run a scan here."""
     key = key_for(media.source_identity(Path(info['source'])))
     if key != info['key']:
-        raise ValueError('Source or analysis version changed. Scan again.')
+        raise ValueError('Source or analysis version changed. Refresh the inventory.')
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = ROOT / (key + '.json')
     limit = info['duration_us']
@@ -233,11 +237,13 @@ def observations(report, note=None):
             unknown = set(note)-{'text','pages','frames_us','heard_us','model'}
             if unknown:
                 raise ValueError('Unexpected fields: '+str(unknown))
+            note = dict(note)
             pages = note.pop('pages',[])
             frames = note.get('frames_us',[])
             heard = note.get('heard_us',[])
             if not all(isinstance(x,list) for x in (pages,frames,heard)):
                 raise ValueError('Expected arrays')
+            frames = frames.copy()
             for i in pages:
                 if type(i) is not int or not 0 <= i < len(info['pages']):
                     raise ValueError('Invalid page')
@@ -257,9 +263,9 @@ def observations(report, note=None):
         seen = {t for note in notes for t in note['frames_us']}
         pending = [i for i,p in enumerate(info['pages']) if not set(p['times_us']) <= seen]
         out = dict(source=info['source'],notes=notes,pending_pages=pending)
-        if note is None and pending:
+        if folder is not None and note is None and pending:
             page = info['pages'][pending[0]]
-            out['page'] = dict(file=str(report.parent/page['file']), times_us=page['times_us'])
+            out['page'] = dict(file=str(folder/page['file']), times_us=page['times_us'])
         if note is not None:
             out = dict(saved=len(notes),pending_pages=pending)
         return out

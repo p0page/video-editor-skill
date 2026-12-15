@@ -1,5 +1,5 @@
 // Load once in functions.exec. Pass phase "review" for placed joins or the final mix.
-(async function readNativeAudio(args, phase = "select") {
+(async function readNativeAudio(args, phase = "select", onLabel = () => {}) {
   const key = "video-editor/native-audio-budget-v1";
   const state = () => load(key) ?? {milliseconds: 0, windows: []};
   const {source_ref: ref, start, end, modalities} = args ?? {};
@@ -36,7 +36,7 @@
       return false;
     }
     for (const b of result.content) {
-      if (b.type === "text") text(b.text);
+      if (b.type === "text") { text(b.text); onLabel(b.text); }
       if (b.type === "image") image(b);
       if (b.type === "audio" && b.data) { audio(b); sent = true; }
     }

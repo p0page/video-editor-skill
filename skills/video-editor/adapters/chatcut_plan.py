@@ -10,12 +10,18 @@ def placement(item):
                 fade_out=item.get('fadeOutDurationFrames',0),gain_db=item.get('volume',{}).get('level',0))
 
 
-def plan(fps, sources, visible, audible, beats=(), roles=None):
+def plan(fps, sources, visible, audible, beats=(), roles=None, review_ids=()):
     sound = []
     for item in audible:
         row = placement(item)
         if roles and item.get('id') in roles:
             row['role'] = roles[item['id']]
         sound.append(row)
-    return dict(fps=fps, sources=sources, picture=[placement(x) for x in visible],
+    picture = []
+    for item in visible:
+        row = placement(item)
+        if item.get('id') in review_ids:
+            row['review_context'] = True
+        picture.append(row)
+    return dict(fps=fps, sources=sources, picture=picture,
                 sound=sound, beats=list(beats))

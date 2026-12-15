@@ -41,6 +41,10 @@ class JoinTest(unittest.TestCase):
         r = self.run_plan(p, True)
         self.assertEqual(r['picture'][0]['omitted_us'],[1_000_000,16_000_000])
         self.assertTrue(r['picture'][0]['inspect_source'])
+        self.assertEqual(r['pending'],[])
+        p['picture'][1]['review_context'] = True
+        r = self.run_plan(p)
+        self.assertEqual(r['native_windows'][0]['reason'],'trace_action')
         self.assertEqual(r['pending'][0]['kind'],'omission')
         p['decisions'] = {r['pending'][0]['id']:'Checked removed pause'}
         self.assertEqual(self.run_plan(p)['pending'],[])
@@ -145,6 +149,9 @@ class JoinTest(unittest.TestCase):
             survey.write_json(self.out/'input.json',p)
             return subprocess.run([sys.executable,'-B',str(SKILL/'scripts/joins.py'),
                 str(self.out/'input.json'),'--out',str(self.out),'--check'],capture_output=True).returncode
+        self.assertEqual(status(),0)
+        p['picture'][1]['review_context'] = True
+        r = self.run_plan(p)
         self.assertEqual(status(),3)
         p['decisions'] = {r['pending'][0]['id']:'Intentional ellipsis'}
         self.assertEqual(status(),0)
