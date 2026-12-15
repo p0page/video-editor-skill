@@ -30,6 +30,8 @@ The [native reader](skills/video-editor/references/native-audio.md) maps fixed p
 
 [Editorial defaults](skills/video-editor/references/taste.md) are private to the local account. Confirmed project and genre rules guide the edit. At delivery or a requested export the skill checks for useful feedback. Inferences stay inactive until confirmed. There is no watcher or comparison of manual edits.
 
+The [Desktop adapter](skills/video-editor/adapters/chatcut.md) rejects `manage_memory` calls and drops the separate `<memory>` index ChatCut may append to ordinary responses. For a client-wide block, append `"manage_memory"` to `disabled_tools` under the existing `[mcp_servers.chatcut_desktop]` in your Codex configuration. Preserve other entries and reconnect the client. This affects every Codex workflow using that server. It leaves ChatCut's own account settings unchanged. The adapter filters returned data, so the server may still generate an index internally.
+
 ## Optional offline inspection
 
 No timeline or external recognition service is required for the following commands. Use a separate working folder for each project. Pass the current input list when refreshing the index.

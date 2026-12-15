@@ -16,7 +16,7 @@ In functions.exec load the bundled readers once per tool session. Adjust the ski
 const home = await tools.exec_command({cmd: 'printf "%s" "${CODEX_HOME:-$HOME/.codex}/skills/video-editor"'});
 if (home.exit_code !== 0 || !home.output.startsWith("/")) throw new Error("Cannot locate video-editor");
 store("video-editor/dir", home.output);
-for (const [key, relative] of [["native-audio-reader","scripts/native-audio.js"],["watch","scripts/native-media.js"],["transcript","adapters/chatcut.js"]]) {
+for (const [key, relative] of [["desktop","adapters/desktop.js"],["native-audio-reader","scripts/native-audio.js"],["watch","scripts/native-media.js"],["transcript","adapters/chatcut.js"]]) {
   const r = await tools.exec_command({cmd:'cat "' + load("video-editor/dir") + '/' + relative + '"'});
   if (r.exit_code !== 0) throw new Error("Missing reader " + relative);
   store("video-editor/" + key, r.output);

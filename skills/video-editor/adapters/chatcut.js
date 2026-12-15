@@ -3,8 +3,10 @@
   if (!projectId || !assetId || !Number.isSafeInteger(start_us) || start_us<0 ||
       !Number.isSafeInteger(end_us) || end_us<=start_us)
     throw new Error("Expected project, asset and a source interval in microseconds.");
+  const desktop = eval(load("video-editor/desktop"));
+  if (typeof desktop !== "function") throw new Error("Load the ChatCut Desktop adapter first.");
   const request = async (a,b) => {
-    const r = await tools.mcp__chatcut_desktop__inspect_asset({
+    const r = await desktop("inspect_asset", {
       projectId, assetId, transcriptRanges:[[a,b]]
     });
     if (r.isError) throw new Error(r.content[0]?.text || "Cannot read asset");

@@ -21,4 +21,4 @@ Pipe one JSON object on stdin to `python3 scripts/taste.py suggest` or `add`. Us
 
 Use `python3 scripts/taste.py confirm ID` for an explicitly endorsed candidate, `reject ID` to deactivate and suppress it, or `forget ID` to remove it at the user's request. `correct ID` reads the full replacement object on stdin, preserves scope and activates the correction. Check the returned status and reread the matching scope. Repeated additions return the existing status without promoting entries.
 
-For a requested migration, read only relevant editor memories, preserve project scope, separate reusable guidance from one-off details, and attribute each entry to its source. Leave the upstream store unchanged. Future edits use the private store without a recurring import.
+Use only the local store and the current user's feedback. A missing rule, empty file, conflict, checkpoint or export never triggers a ChatCut memory lookup or write. For a separately requested migration, use user-provided entries with their original scope. Do not re-enable account memory tools.

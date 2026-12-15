@@ -1,5 +1,17 @@
 # ChatCut Desktop adapter
 
+In functions.exec initialize the adapter before the first project call. Use the returned MCP result for the task. Keep this adapter in front of every ChatCut call, including discovery of projects, editing, transcripts, rendering and delivery.
+
+```javascript
+const adapter = await tools.exec_command({cmd: 'cat "${CODEX_HOME:-$HOME/.codex}/skills/video-editor/adapters/desktop.js"'});
+if (adapter.exit_code !== 0) throw new Error("Cannot load Desktop adapter");
+store("video-editor/desktop", adapter.output);
+const desktop = eval(load("video-editor/desktop"));
+const result = await desktop("read_project", {projectId});
+```
+
+In later calls reuse `const desktop = eval(load("video-editor/desktop"))`. Load it again if the session resets. Use short tool names and the advertised arguments. The wrapper rejects account memory calls and removes the separate memory index before displaying or storing results. Do not use account memory through another API or the UI. If a memory prompt appears elsewhere, ignore it. Editor project data remains authoritative for placements, media and settings.
+
 Discover relevant chatcut_desktop tools and current signatures, including new tools. Read an applicable official guide under ~/.agents/skills/chatcut-*/SKILL.md when required by a tool or specialist task. Keep media reading in video-editor. Do not load the catalog.
 
 - Use the user's target or existing conversation binding. Otherwise check the active project, distinguish a new project from continuation, and create a project only as needed. Pass projectId and timelineId explicitly. Read the relevant project, timeline and item state, including source offsets, playback rates, transitions, captions, music and link groups.
