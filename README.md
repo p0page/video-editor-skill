@@ -1,0 +1,46 @@
+# video-editor
+
+A Codex skill for reviewing local video and building editable rough cuts in ChatCut Desktop. It can also pick up an existing timeline after manual edits.
+
+The local survey uses FFmpeg to build overview sheets and locate scene changes, movement and sudden rises in sound level. The model can then inspect short, synchronized video and audio windows. ChatCut handles the project, original media, existing transcripts, timeline operations and rendered previews.
+
+## Install on macOS
+
+Use Python 3.9 or newer and FFmpeg with ffprobe. The scripts can also use the helpers bundled with ChatCut Desktop. Timeline editing requires a working ChatCut Desktop MCP connection in Codex. Native video review requires Video Understanding and a model that can receive the requested media.
+
+From a terminal, clone the repository and link just the skill directory. The guard leaves any existing install untouched.
+
+```sh
+git clone https://github.com/p0page/video-editor.git
+cd video-editor
+skills="${CODEX_HOME:-$HOME/.codex}/skills"
+mkdir -p "$skills"
+if [ ! -e "$skills/video-editor" ] && [ ! -L "$skills/video-editor" ]; then
+  ln -s "$PWD/skills/video-editor" "$skills/video-editor"
+else
+  echo "An installation already exists. Check it before replacing it."
+fi
+```
+
+Open a new Codex conversation and invoke `$video-editor`. For example, ask it to review selected clips and suggest a sequence before changing the timeline. For subsequent edits, point it at the same project. A symlink exposes your local changes immediately, including uncommitted edits.
+
+## Local survey
+
+No timeline or external recognition service is required for the following commands. Use a separate working folder for each project. Pass the current input list when refreshing the index.
+
+```sh
+out="$(mktemp -d)"
+python3 skills/video-editor/scripts/survey.py scan --out "$out" /path/to/clip.mp4
+python3 skills/video-editor/scripts/overview.py "$out/index.json"
+```
+
+The [survey guide](skills/video-editor/references/survey.md) describes how to review sheets, record observations and resume. Source times are microseconds. A sample can miss a short action, so review the original frames for precise edits.
+
+## Privacy and development
+
+- Keep footage, survey output, personal preferences and project records outside this checkout. Survey files contain images and local paths. Observations live under `~/Library/Application Support/video-editor/` and proxies under `~/Library/Caches/chatcut-native-video/`.
+- Native video registration may upload the prepared media, even if the requested viewing window is short. ChatCut import can trigger cloud transcription. For local-only analysis use the local survey commands and avoid these services.
+- Review `git diff --cached` before publishing. The ignore rules do not protect personal text added to a tracked source file. To enable the staged-file check in another clone, run `git config --local core.hooksPath tools` after reviewing [the hook](tools/pre-commit).
+- Run `python3 -B -m unittest discover -s tests` and `node --test tests/audio.test.js` from the repository root. Tests use generated input or mocks and do not touch a real project.
+
+[MIT license](LICENSE). ChatCut and Codex are separate products and are not distributed here.

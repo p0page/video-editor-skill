@@ -1,0 +1,339 @@
+#!/usr/bin/env python3
+"""Prepare bounded local media for a model without touching the editing project."""
+
+import argparse
+from decimal import Decimal, InvalidOperation
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import time
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+US_PER_SECOND = 1_000_000
+MIB = 1024 * 1024
+PROXY_WINDOW_US = 120 * US_PER_SECOND
+CACHE_DIR = Path.home() / "Library" / "Caches" / "chatcut-native-video"
+CHATCUT_HELPERS = Path(
+    "/Applications/ChatCut.app/Contents/Frameworks/"
+    "Electron Framework.framework/Helpers"
+)
+# Bump when the encoding or timestamp policy changes.
+PROFILE = 2
+
+
+def media_tool(name):
+    for path in (CHATCUT_HELPERS / name, Path("/opt/homebrew/bin") / name,
+                 Path("/usr/local/bin") / name):
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    executable = shutil.which(name)
+    if executable:
+        return executable
+    raise ValueError(f"{name} is unavailable. Use ChatCut Desktop or install FFmpeg.")
+
+
+def run(command):
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        detail = result.stderr.strip()[-1500:] or f"exit status {result.returncode}"
+        raise ValueError(f"{Path(command[0]).name}: {detail}")
+    return result.stdout
+
+
+def microseconds(value):
+    return int(Decimal(str(value)) * US_PER_SECOND)
+
+
+def seconds(value):
+    return f"{Decimal(value) / US_PER_SECOND:.6f}"
+
+
+def probe(path):
+    raw = run([
+        media_tool("ffprobe"), "-v", "error", "-show_format", "-show_streams",
+        "-of", "json", str(path),
+    ])
+    info = json.loads(raw)
+    streams = info.get("streams", [])
+    videos = [
+        stream for stream in streams
+        if stream.get("codec_type") == "video"
+        and not stream.get("disposition", {}).get("attached_pic")
+    ]
+    audios = [stream for stream in streams if stream.get("codec_type") == "audio"]
+    if not videos:
+        raise ValueError(f"No video stream: {path}")
+    video = max(videos, key=lambda stream: stream.get("disposition", {}).get("default", 0))
+    audio = max(
+        audios, key=lambda stream: stream.get("disposition", {}).get("default", 0),
+        default=None,
+    )
+    try:
+        duration_us = microseconds(info["format"]["duration"])
+    except (KeyError, InvalidOperation, ValueError, OverflowError):
+        raise ValueError(f"No usable media duration: {path}") from None
+    if duration_us <= 0:
+        raise ValueError(f"No usable media duration: {path}")
+    return duration_us, video, audio
+
+
+def source_identity(path):
+    status = path.stat()
+    return (
+        str(path), status.st_dev, status.st_ino, status.st_size,
+        status.st_mtime_ns, status.st_ctime_ns,
+    )
+
+
+def source_range(args, duration_us):
+    start = args.start_us if args.start_us is not None else 0
+    end = args.end_us if args.end_us is not None else duration_us
+    if not 0 <= start < end <= duration_us:
+        raise ValueError(f"Expected 0 <= start-us < end-us <= {duration_us}.")
+    return start, end
+
+
+def windows(args, start, end):
+    length = microseconds(args.window_seconds)
+    overlap = microseconds(args.overlap_seconds)
+    if length <= 0 or not 0 <= overlap < length:
+        raise ValueError("Expected 0 <= overlap-seconds < window-seconds.")
+    result = []
+    while start < end:
+        stop = min(start + length, end)
+        result.append({"start_us": start, "end_us": stop})
+        if stop == end:
+            break
+        start = stop - overlap
+    return result
+
+
+def compatible(path, video, audio):
+    # The reader takes MP4 or WebM. Use common codecs and stream layout for direct input.
+    suffix = path.suffix.lower()
+    video_codec = video.get("codec_name")
+    audio_codec = audio.get("codec_name") if audio is not None else None
+    return (
+        suffix == ".mp4" and video_codec == "h264" and audio_codec in (None, "aac")
+    ) or (
+        suffix == ".webm" and video_codec in ("vp8", "vp9", "av1")
+        and audio_codec in (None, "opus", "vorbis")
+    )
+
+
+def encoder(executable):
+    listing = run([executable, "-hide_banner", "-encoders"])
+    available = {line.split()[1] for line in listing.splitlines() if line.startswith(" V")}
+    if "libx264" in available:
+        return "libx264"
+    if "h264_videotoolbox" in available:
+        return "h264_videotoolbox"
+    raise ValueError("FFmpeg needs either libx264 or h264_videotoolbox.")
+
+
+def encode(source, output, start, end, bitrate, video, audio):
+    ffmpeg = media_tool("ffmpeg")
+    codec = encoder(ffmpeg)
+    # Accurate input seeking decodes from the preceding keyframe, then discards preroll.
+    # Keep video cadence and preserve the audio/video relationship in the selected range.
+    cmd = [
+        ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-ss", seconds(start), "-i", str(source), "-t", seconds(end - start),
+        "-map", f"0:{video['index']}",
+    ]
+    if audio is not None:
+        cmd += ["-map", f"0:{audio['index']}", "-c:a", "aac", "-b:a", "96k", "-ac", "2"]
+    scale = (
+        "scale=w='min(iw,if(gte(iw,ih),1280,720))':"
+        "h='min(ih,if(gte(iw,ih),720,1280))':"
+        "force_original_aspect_ratio=decrease:force_divisible_by=2"
+    )
+    cmd += ["-vf", scale, "-fps_mode", "vfr", "-c:v", codec, "-pix_fmt", "yuv420p"]
+    if codec == "libx264":
+        cmd += ["-preset", "fast", "-crf", "24", "-maxrate", f"{bitrate}k",
+                "-bufsize", f"{2 * bitrate}k"]
+    else:
+        cmd += ["-b:v", f"{bitrate}k", "-maxrate", f"{bitrate}k"]
+    cmd += ["-movflags", "+faststart", str(output)]
+    run(cmd)
+
+
+# Cache identities are independent of the model's viewing interval.
+CACHE_LIMIT = 20 * 1024**3
+MIN_FREE = 10 * 1024**3
+MAX_AGE = 30 * 86400
+LEASE = 3600  # time for the host to ingest a returned file
+
+
+def clean_cache(root, protected, reserve=0):
+    """Caller holds the cache lock. Only remove files owned by this script."""
+    root = root.resolve()
+    protected = {p.resolve() for p in protected}
+    now = time.time()
+    items = []
+    for entry in root.iterdir():
+        if entry.is_symlink() or not entry.is_file():
+            continue
+        if not re.fullmatch(r"v2-[0-9a-f]{64}-[0-9]+\.mp4", entry.name):
+            continue
+        st = entry.stat()
+        items.append((st.st_mtime, st.st_size, entry))
+    total = sum(size for _, size, _ in items)
+    for touched, size, path in sorted(items):
+        if path in protected or now - touched < LEASE:
+            continue
+        if (now - touched <= MAX_AGE and total + reserve <= CACHE_LIMIT
+                and shutil.disk_usage(root).free >= MIN_FREE + reserve):
+            break
+        path.unlink(missing_ok=True)
+        total -= size
+    if reserve and (total + reserve > CACHE_LIMIT or
+                    shutil.disk_usage(root).free < MIN_FREE + reserve):
+        raise ValueError("Insufficient cache space. Free disk space or retry after active reads finish.")
+
+
+def read_info(path, out, origin, start, end, duration, length, hit, audio):
+    return {
+        "input_path": str(path), "path": str(out),
+        "media_id": hashlib.sha256(json.dumps([str(out), out.stat().st_ino,
+            out.stat().st_size, out.stat().st_mtime_ns if out == path else None]).encode()).hexdigest(),
+        "delivery": "original" if out == path else "proxy",
+        "cache_hit": hit, "size_bytes": out.stat().st_size,
+        "has_audio": audio is not None, "input_duration_us": duration,
+        "media_duration_us": length, "input_origin_us": origin,
+        "read_start_us": start - origin, "read_end_us": min(end - origin, length)
+    }
+
+
+def proxy_layout(root, identity, duration_us, limit):
+    key = hashlib.sha256(json.dumps([PROFILE, identity, limit]).encode()).hexdigest()
+    # Use one file for ordinary short sources. Longer sources have stable
+    # source-aligned parts. A read across a seam returns both local ranges.
+    span = min(PROXY_WINDOW_US, limit * 8 * US_PER_SECOND * 85 // (100 * 1000 * 1100))
+    count = (duration_us + span - 1) // span
+    # Spread the work evenly to avoid an undecodable sub-frame final part.
+    span = (duration_us + count - 1) // count
+    outputs = [root / f"v2-{key}-{i:04d}.mp4" for i in range(count)]
+    return span, outputs
+
+
+def prepare(args, path, identity, start, end, duration_us, video, audio):
+    limit = args.max_mib * MIB
+    if limit <= 0:
+        raise ValueError("Expected a positive max-mib.")
+    if source_identity(path) != identity:
+        raise ValueError("The source changed while reading metadata.")
+    if not args.proxy and identity[3] <= limit and compatible(path, video, audio):
+        return read_info(path, path, 0, start, end, duration_us, duration_us, False, audio)
+    root = args.cache_dir.expanduser().resolve()
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    span, outputs = proxy_layout(root, identity, duration_us, limit)
+    parts = []
+    # Serialize local encodes, including cleanup, across simultaneous requests.
+    with (root / ".video-editor.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if source_identity(path) != identity:
+            raise ValueError("The source changed while waiting for the cache.")
+        # A killed encoder may have left its private staging file behind.
+        for folder in root.glob(".video-editor-*"):
+            if folder.is_symlink() or not folder.is_dir() or not re.fullmatch(r"\.video-editor-[a-z0-9_]{8}",folder.name):
+                continue
+            scratch = folder / "part.mp4"
+            if scratch.is_file() and not scratch.is_symlink():
+                scratch.unlink()
+            if not any(folder.iterdir()):
+                folder.rmdir()
+        with tempfile.TemporaryDirectory(prefix=".video-editor-", dir=root) as tmp:
+            protected = set(outputs[start // span:(end - 1) // span + 1]) | {path}
+            clean_cache(root, protected)
+            for i, out in enumerate(outputs):
+                lo, hi = i * span, min(duration_us, (i + 1) * span)
+                a, b = max(start, lo), min(end, hi)
+                if a >= b:
+                    continue
+                hit = False
+                if out.is_symlink():
+                    raise ValueError("Unexpected symlink in proxy cache.")
+                if out.is_file() and 0 < out.stat().st_size <= limit:
+                    try:
+                        length, _, sound = probe(out)
+                        hit = ((audio is None) == (sound is None)
+                               and abs(length - (hi - lo)) <= 250000 and length > a - lo)
+                    except ValueError:
+                        pass
+                if not hit:
+                    clean_cache(root, protected, limit)
+                    bitrate = min(1600, limit * 8 * 85 * US_PER_SECOND //
+                                  (100 * 1000 * (hi - lo)) - (96 if audio else 0))
+                    scratch = Path(tmp) / "part.mp4"
+                    for rate in (bitrate, bitrate * 3 // 4, bitrate // 2):
+                        scratch.unlink(missing_ok=True)
+                        encode(path, scratch, lo, hi, rate, video, audio)
+                        if 0 < scratch.stat().st_size <= limit:
+                            break
+                    else:
+                        raise ValueError("Proxy exceeds file budget after bitrate retries.")
+                    length, _, sound = probe(scratch)
+                    if (audio is None) != (sound is None) or abs(length - (hi - lo)) > 250000:
+                        raise ValueError("Proxy duration or audio differs from source.")
+                    if source_identity(path) != identity:
+                        raise ValueError("The source changed during encoding.")
+                    os.replace(scratch, out)
+                if a < b:
+                    if length <= a - lo:
+                        raise ValueError("Read falls beyond last decodable proxy frame.")
+                    os.utime(out, None)
+                    parts.append(read_info(path, out, lo, a, b, duration_us, length, hit, audio))
+        if source_identity(path) != identity:
+            raise ValueError("The source changed during preparation.")
+    if len(parts) == 1:
+        return parts[0]
+    return {"input_path": str(path), "input_duration_us": duration_us, "parts": parts,
+            "cache_hit": all(part["cache_hit"] for part in parts)}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    plan = commands.add_parser("windows", help="List candidate ranges without transcoding")
+    process = commands.add_parser("prepare", help="Return a direct path or an on-demand proxy")
+    for command in (plan, process):
+        command.add_argument("path", type=Path, help="Local video file")
+        command.add_argument("--start-us", type=int, help="Inclusive input position")
+        command.add_argument("--end-us", type=int, help="Exclusive input position")
+    plan.add_argument("--window-seconds", default="120")
+    plan.add_argument("--overlap-seconds", default="2")
+    process.add_argument("--max-mib", type=int, default=24)
+    process.add_argument("--proxy", action="store_true", help="Force proxy generation for the source")
+    process.add_argument("--cache-dir", type=Path, default=CACHE_DIR)
+    args = parser.parse_args()
+    try:
+        path = args.path.expanduser().resolve(strict=True)
+        if not path.is_file():
+            raise ValueError(f"Expected a local regular file: {path}")
+        identity = source_identity(path)
+        duration_us, video, audio = probe(path)
+        start, end = source_range(args, duration_us)
+        if args.command == "windows":
+            result = {
+                "input_path": str(path), "input_duration_us": duration_us,
+                "has_audio": audio is not None, "windows": windows(args, start, end),
+            }
+        else:
+            result = prepare(args, path, identity, start, end, duration_us, video, audio)
+        print(json.dumps(result, ensure_ascii=False))
+    except (OSError, ValueError, InvalidOperation, OverflowError) as error:
+        print(f"media.py: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
