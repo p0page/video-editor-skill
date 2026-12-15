@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""Check a proposed edit or fresh timeline snapshot without modifying the project."""
+import argparse
+from collections import Counter
+from fractions import Fraction
+import hashlib
+import json
+import math
+from pathlib import Path
+
+import boundaries
+import media
+import overview
+from survey import SECOND, key_for, read_json, write_json
+
+
+def normalize(items, fps):
+    result = []
+    for row in items:
+        c = dict(row)
+        for key in ('frame','frames','in_us','fade_in','fade_out'):
+            if type(c.get(key,0)) != int or c.get(key,0) < 0:
+                raise ValueError('Expected nonnegative integer '+key)
+        if c.get('role','unknown') not in ('unknown','dialogue','ambient'):
+            raise ValueError('Expected dialogue, ambient or unknown role')
+        rate = Fraction(str(c.get('rate',1)))
+        if rate <= 0 or fps <= 0 or c['frames'] == 0 or not c['source']:
+            raise ValueError('Expected positive constant rate, fps, length and source ID')
+        if not math.isfinite(c.get('gain_db',0)):
+            raise ValueError('Invalid gain')
+        c['step'] = rate * SECOND / fps
+        c['end_us'] = c['in_us'] + round(c['frames'] * c['step'])
+        c['end'] = c['frame'] + c['frames']
+        result.append(c)
+    return sorted(result, key=lambda x:x['frame'])
+
+
+def continuous(items):
+    # A blade edit with no discontinuity does not break an action or a word.
+    runs = []
+    for c in items:
+        prev = runs[-1] if runs else None
+        if (prev and prev['source'] == c['source'] and prev['end'] == c['frame']
+                and abs(prev['end_us']-c['in_us']) <= 1 and prev['step'] == c['step']
+                and not prev.get('fade_out') and not c.get('fade_in')
+                and prev.get('gain_db',0) == c.get('gain_db',0)
+                and prev.get('role') == c.get('role')):
+            prev.update(end=c['end'],end_us=c['end_us'],fade_out=c.get('fade_out',0))
+            prev['frames'] += c['frames']
+        else:
+            runs.append(dict(c))
+    return runs
+
+
+def story(beats, tracks):
+    """Find the actual timeline occurrences, in order, within the intended scene."""
+    missing = []
+    for beat in beats:
+        begin, stop = beat['within']
+        if type(begin) != int or type(stop) != int or not 0 <= begin < stop or len(beat['steps']) < 2:
+            raise ValueError('A beat needs a timeline window and at least two steps')
+        cursor = begin
+        for i,(kind,source,a,b) in enumerate(beat['steps']):
+            if type(a) != int or type(b) != int or not 0 <= a < b:
+                raise ValueError('Invalid action interval')
+            options = []
+            for c in tracks[kind]:
+                if c['source'] != source or c['in_us'] > a or c['end_us'] < b:
+                    continue
+                start = c['frame'] + round((a-c['in_us'])/c['step'])
+                end = c['frame'] + round((b-c['in_us'])/c['step'])
+                if cursor <= start and end <= stop:
+                    options.append(start)
+            if options:
+                cursor = min(options)
+            else:
+                missing.append(dict(name=beat['name'], step=i, kind=kind, source=source,
+                                    required_us=[a,b], within=[begin,stop]))
+    return missing
+
+
+def picture_checks(items):
+    checks = []
+    last = {}
+    for i,c in enumerate(items):
+        left = items[i-1] if i else None
+        earlier = last.get(c['source'])
+        last[c['source']] = c
+        if not left and not c['in_us']:
+            continue
+        at = c['in_us']
+        row = dict(frame=c['frame'], source=c['source'], in_us=at, end_us=c['end_us'])
+        if left:
+            row.update(previous=left['source'], previous_in_us=left['in_us'], previous_out_us=left['end_us'],
+                       spacing_frames=c['frame']-left['end'])
+        if earlier and at > earlier['end_us']+1:
+            row.update(omitted_us=[earlier['end_us'], at], prior_in_us=earlier['in_us'])
+            row['kind'] = 'jump' if earlier is left else 'return'
+        elif earlier and earlier is left:
+            row['kind'] = 'continuous' if abs(earlier['end_us']-at)<=1 else 'repeat'
+        else:
+            row['kind'] = 'change' if left else 'opening'
+        checks.append(row)
+    return checks
+
+
+def make_sheets(checks, sources, out):
+    """Two rows per omission. Outer cells are retained, six inner cells discarded."""
+    tiles = {}
+    def sample(source, a, b, fraction):
+        if source not in tiles:
+            ref = sources[source].get('report')
+            tiles[source] = []
+            if ref:
+                path = Path(ref)
+                info = read_json(path)
+                original = Path(sources[source]['path']).resolve(strict=True)
+                if info['key'] != key_for(media.source_identity(original)):
+                    raise ValueError('Stale or mismatched source survey')
+                tiles[source] = [(t, str(path.parent/page['file']), n)
+                                 for page in info['pages'] for n,t in enumerate(page['times_us'])]
+        candidates = [tile for tile in tiles[source] if a <= tile[0] < b]
+        return min(candidates, key=lambda x:abs(x[0]-(a+(b-a)*fraction)), default=None)
+
+    # Show retained context in actual order even across different camera files.
+    retained = []
+    for row in checks:
+        if 'previous' not in row:
+            continue
+        a,b = row['previous_in_us'],row['previous_out_us']
+        c,d = row['in_us'],row['end_us']
+        cells = [sample(row['previous'],max(a,b-2*SECOND),b,f) for f in (0,1)]
+        cells += [sample(row['source'],c,min(d,c+2*SECOND),f) for f in (0,1)]
+        if None in cells or cells[0]==cells[1] or cells[2]==cells[3]:
+            row['inspect_join'] = True
+        if None not in cells:
+            retained.append((row,cells))
+    pack(retained,8,'joins',out)
+
+    groups = []
+    for row in checks:
+        if 'omitted_us' not in row:
+            continue
+        a,b = row['omitted_us']
+        source = row['source']
+        cells = [sample(source,row['prior_in_us'],a,1)]
+        cells += [sample(source,a,b,(i+.5)/6) for i in range(6)]
+        cells += [sample(source,b,row['end_us'],0)]
+        if None in cells:
+            row['inspect_source'] = True
+            continue
+        if len(set(x[0] for x in cells[1:-1])) < 3 or b-a > 18*SECOND:
+            row['inspect_source'] = True
+        row['sample_us'] = [x[0] for x in cells]
+        groups.append((row,cells))
+    pack(groups,4,'gaps',out)
+
+
+def pack(groups, size, prefix, out):
+    stripes = (['0x24ccac'] + ['0xf79c47']*6 + ['0x24ccac'] if prefix == 'gaps'
+               else ['0x24ccac']*2 + ['0x68a9ff']*2)
+    for n in range(0,len(groups),size):
+        group = groups[n:n+size]
+        cells = [cell for _,batch in group for cell in batch]
+        key = hashlib.sha256(json.dumps([stripes,cells]).encode()).hexdigest()[:24]
+        file = out/(prefix+'-'+key+'.jpg')
+        if not file.exists():
+            overview.compose(cells,file,stripes*len(group))
+        for i,(row,_) in enumerate(group):
+            if prefix == 'gaps':
+                row.update(sheet=str(file), row_pair=i)
+            else:
+                row.update(join_sheet=str(file), join_row=i, join_samples_us=[x[0] for x in group[i][1]])
+
+
+def sound_checks(items, sources, cache):
+    edges, unavailable, data = [], {}, {}
+    for c in items:
+        source = c['source']
+        if source not in data:
+            meta = sources[source]
+            samples = []
+            if meta.get('path'):
+                try:
+                    samples = boundaries.levels(meta['path'], cache)
+                except (OSError,ValueError) as error:
+                    unavailable[source] = str(error)
+            else:
+                unavailable[source] = 'No audio path'
+            data[source] = boundaries.Evidence(meta.get('rows',[]), samples)
+        for incoming, key in [(True,'fade_in'),(False,'fade_out')]:
+            e = data[source].edge(c,incoming,round(c.get(key,0)*c['step']))
+            e.update(source=source,frame=c['frame'] if incoming else c['end'],role=c.get('role','unknown'))
+            if e['rms_db'] is not None:
+                e['rms_db'] = round(e['rms_db']+c.get('gain_db',0),1)
+            edges.append(e)
+    for left,right in zip(edges[1::2],edges[2::2]):
+        spacing = right['frame']-left['frame']
+        if spacing:
+            right['spacing_frames'] = spacing
+            right['risks'].append('overlap' if spacing < 0 else 'gap')
+        elif left['rms_db'] is not None and right['rms_db'] is not None:
+            delta = round(right['rms_db']-left['rms_db'],1)
+            if abs(delta) >= 10:
+                right['change_db'] = delta
+                right['risks'].append('level_jump')
+    return edges, unavailable, [s for s,d in data.items() if not d.words]
+
+
+def audit(plan, out, sheets=False):
+    out.mkdir(parents=True, exist_ok=True, mode=0o700)
+    fps = Fraction(str(plan['fps']))
+    sources = plan['sources']
+    tracks = {k:normalize(plan[k],fps) for k in ('picture','sound')}
+    if not any(tracks.values()):
+        raise ValueError('Empty edit')
+    for track in tracks.values():
+        for clip in track:
+            if clip['source'] not in sources:
+                raise ValueError('Unknown source '+clip['source'])
+    picture = picture_checks(tracks['picture'])
+    runs = {kind:continuous(items) for kind,items in tracks.items()}
+    audio, unavailable, unknown = sound_checks(runs['sound'],sources,out)
+    missing = story(plan.get('beats',[]),runs)
+    risks = Counter(code for edge in audio for code in edge['risks'])
+    priority = {'inside_word':5,'fade_on_word':4,'tight_word':3,'unknown_dialogue':3,
+                'active_edge':2,'level_jump':1}
+    queue = {}
+    for edge in audio:
+        if edge['risks']:
+            f = edge['frame']
+            score = max(priority.get(code,1) for code in edge['risks'])
+            if edge['role'] == 'dialogue' and score >= 3:
+                score += 5
+            elif edge['role'] == 'ambient':
+                score -= 2
+            queue[f] = max(queue.get(f,-2),score)
+    order = sorted(queue,key=lambda f:(-queue[f], f))
+    pending = []
+    decisions = plan.get('decisions',{})
+    fingerprints = {}
+    for source in {c['source'] for track in tracks.values() for c in track}:
+        meta = sources[source]
+        if meta.get('path'):
+            try:
+                fingerprints[source] = key_for(media.source_identity(Path(meta['path']).resolve(strict=True)))
+            except OSError:
+                fingerprints[source] = 'unavailable'
+
+    def require(kind, evidence, frame, ids):
+        identity = [fingerprints.get(s) for s in ids]
+        signature = json.dumps([plan['fps'],kind,identity,evidence],sort_keys=True).encode()
+        key = hashlib.sha256(signature).hexdigest()[:16]
+        note = decisions.get(key)
+        if not isinstance(note,str) or not note.strip():
+            pending.append(dict(id=key, kind=kind, frame=frame))
+    for row in picture:
+        if 'omitted_us' in row:
+            require('omission',row,row['frame'],[row['source'],row['previous']])
+    if sheets:
+        make_sheets(picture,sources,out)
+    for i,edge in enumerate(audio):
+        if set(edge['risks']) & {'inside_word','fade_on_word','tight_word','unknown_dialogue'}:
+            # Include the opposite side so replacing a neighbor invalidates approval.
+            pair = audio[i:i+2] if i%2 else audio[max(0,i-1):i+1]
+            require('speech',[edge['side'],pair],edge['frame'],[e['source'] for e in pair])
+    summary = dict(picture_clips=len(tracks['picture']), omissions=sum('omitted_us' in p for p in picture),
+                   audio_edges=len(audio), flags=dict(risks), unmeasured_sources=len(unavailable),
+                   no_words=len(unknown), beats=len(plan.get('beats',[])), missing_steps=len(missing),
+                   review_frames=len(order),pending=len(pending))
+    return dict(summary=summary,pending=pending,missing_steps=missing,review_frames=order,picture=picture,
+                sound=audio,unmeasured=unavailable,no_words=unknown)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('plan', type=Path)
+    parser.add_argument('--out',required=True,type=Path)
+    parser.add_argument('--sheets',action='store_true')
+    parser.add_argument('--check',action='store_true',help='Also fail for unreviewed omissions or speech edges')
+    args = parser.parse_args()
+    result = audit(read_json(args.plan),args.out,args.sheets)
+    write_json(args.out/'joins.json',result)
+    print(json.dumps(result['summary']))
+    if result['missing_steps']:
+        raise SystemExit(2)
+    if args.check and (result['pending'] or result['unmeasured'] or
+                       'unmeasured_edge' in result['summary']['flags']):
+        raise SystemExit(3)

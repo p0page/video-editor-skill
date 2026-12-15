@@ -25,7 +25,7 @@ test('release failures, deduplicate, and reserve timeline listening time', async
   await read({...a,start:1,end:5});
   assert.equal(calls,2);
   await Promise.all(Array.from({length:10},(_,i)=>read({...a,source_ref:'s'+i})));
-  assert.equal(state.milliseconds,40000);
-  for (let i=0;i<6;i++) await read({...a,source_ref:'r'+i,end:4},'review');
+  assert.equal(state.milliseconds,24000);
+  for (let i=0;i<11;i++) await read({...a,source_ref:'r'+i,end:4},'review');
   assert.equal(state.milliseconds,60000);
 });

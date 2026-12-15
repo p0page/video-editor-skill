@@ -19,9 +19,9 @@
     text("Audio already requested for this interval. Consult the observation log.");
     return;
   }
-  if (budget.milliseconds + ms > (phase === "review" ? 60000 : 40000)) {
+  if (budget.milliseconds + ms > (phase === "review" ? 60000 : 24000)) {
     text("Insufficient audio budget for this window. Used " + budget.milliseconds +
-         " ms of 60000, with the last 20000 reserved for timeline review.");
+         " ms of 60000, with the last 36000 reserved for timeline review.");
     return;
   }
   // Reserve before the first await. On failure release only this request.

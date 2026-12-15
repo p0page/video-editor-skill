@@ -36,6 +36,10 @@ python3 skills/video-editor/scripts/overview.py "$out/index.json"
 
 The [survey guide](skills/video-editor/references/survey.md) describes how to review sheets, record observations and resume. Source times are microseconds. A sample can miss a short action, so review the original frames for precise edits.
 
+## Cut review
+
+[Join review](skills/video-editor/references/joins.md) compares retained shots with omitted footage, checks whether an action and its response survive the cut, and flags word boundaries, fades and abrupt level changes. The model identifies which moments belong together. The local checker uses existing survey frames, transcript timestamps and cached 20 ms audio levels. It works on a proposed edit and on placements read back from the editor. It never edits the timeline itself.
+
 ## Privacy and development
 
 - Keep footage, survey output, personal preferences and project records outside this checkout. Survey files contain images and local paths. Observations live under `~/Library/Application Support/video-editor/` and proxies under `~/Library/Caches/chatcut-native-video/`.

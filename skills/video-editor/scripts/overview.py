@@ -28,13 +28,17 @@ def rows(index):
             yield dict(index=number, key=info['key'], times_us=[x[0] for x in chosen]), chosen
 
 
-def compose(cells, path):
+def compose(cells, path, stripes=None):
     cmd = [media.media_tool('ffmpeg'),'-v','error','-nostdin','-filter_complex_threads','2']
     filters, layout = [], []
     for n,(_,file,pos) in enumerate(cells):
         cmd += ['-threads','1','-i',file]
-        filters.append(f'[{n}:v]crop=256:160:{258*(pos%4)}:{162*(pos//4)},scale=192:120,setsar=1[c{n}]')
-        layout.append(f'{194*(n%4)}_{124*(n//4)}')
+        width,height = (256,160) if stripes else (192,120)
+        vf = f'[{n}:v]crop=256:160:{258*(pos%4)}:{162*(pos//4)},scale={width}:{height},setsar=1'
+        if stripes:
+            vf += f',pad=iw:ih+6:0:0:color={stripes[n]}'
+        filters.append(vf+f'[c{n}]')
+        layout.append(f'{(width+2)*(n%4)}_{(height+(10 if stripes else 4))*(n//4)}')
     labels = ''.join(f'[c{n}]' for n in range(len(cells)))
     filters.append(labels+'xstack=inputs='+str(len(cells))+':fill=black:layout='+'|'.join(layout))
     with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
