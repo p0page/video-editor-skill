@@ -1,4 +1,4 @@
-# video-editor
+# video-editor-skill
 
 A Codex skill for reviewing local video and building editable rough cuts in ChatCut Desktop. It can also pick up an existing timeline after manual edits.
 
@@ -11,8 +11,8 @@ Use Python 3.9 or newer and FFmpeg with ffprobe. The scripts can also use the he
 From a terminal, clone the repository and link just the skill directory. The guard leaves any existing install untouched.
 
 ```sh
-git clone https://github.com/p0page/video-editor.git
-cd video-editor
+git clone https://github.com/p0page/video-editor-skill.git
+cd video-editor-skill
 skills="${CODEX_HOME:-$HOME/.codex}/skills"
 mkdir -p "$skills"
 if [ ! -e "$skills/video-editor" ] && [ ! -L "$skills/video-editor" ]; then
