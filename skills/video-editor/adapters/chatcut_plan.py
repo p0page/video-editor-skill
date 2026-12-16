@@ -55,7 +55,7 @@ def snapshot(fps, sources, timeline, *, beats=(), roles=None, review_ids=()):
     linked = {i for r in relations if r['kind'] == 'media-link' for i in r['itemIds']}
     # The source inventory describes original videos, including off-screen takes.
     videos.update(k for k, v in sources.items() if v.get('kind', 'video') == 'video')
-    visible, sound, layers, gaps = [], [], [], []
+    visible, sound, layers, gaps, additional = [], [], [], [], []
     inventory = dict(sources)
     for group, items in timeline.items():
         if not group.endswith('Items') or not isinstance(items, list):
@@ -90,18 +90,22 @@ def snapshot(fps, sources, timeline, *, beats=(), roles=None, review_ids=()):
             if audio:
                 row.update(volume=item.get('volume', {}), fade_in=item.get('fadeInDurationFrames',0),
                            fade_out=item.get('fadeOutDurationFrames',0), linked=item['id'] in linked)
-            if audio and asset not in videos and item['id'] not in linked and sources.get(asset, {}).get('kind') == 'audio':
-                row['state'] = 'additional_audio'
-                continue
             try:
-                placement(item)
+                mapped = placement(item)
             except (ValueError, KeyError, TypeError):
                 unknown('unsupported_mapping')
+                continue
+            if audio and asset not in videos and item['id'] not in linked and sources.get(asset, {}).get('kind') == 'audio':
+                row['state'] = 'additional_audio'
+                if roles and item['id'] in roles:
+                    mapped['role'] = roles[item['id']]
+                additional.append(mapped)
                 continue
             if row.get('state') != 'unknown':
                 row['state'] = 'sound' if audio else 'picture'
             (sound if audio else visible).append(item)
     result = plan(fps, inventory, visible, sound, beats, roles, review_ids, relations=relations)
+    result['additional_sound'] = additional
     result['snapshot'] = dict(timeline_id=timeline['id'], duration=timeline['durationFrames'],
                               tracks=list(tracks.values()), layers=layers, gaps=gaps)
     return result

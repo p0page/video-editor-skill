@@ -10,6 +10,7 @@ from pathlib import Path
 
 import audit_log
 import boundaries
+import captions
 import media
 import overview
 import review
@@ -327,7 +328,8 @@ def _analyze(plan, out, sheets, config):
     fps = Fraction(str(plan['fps']))
     sources = plan['sources']
     tracks = {k:normalize(plan[k],fps) for k in ('picture','sound')}
-    if not any(tracks.values()) and not plan.get('snapshot',{}).get('gaps'):
+    if not (any(tracks.values()) or plan.get('snapshot',{}).get('gaps')
+            or (plan.get('snapshot') and plan.get('additional_sound') and plan.get('captions'))):
         raise ValueError('Empty edit or no enabled audio/video placements')
     for track in tracks.values():
         for clip in track:
@@ -418,12 +420,23 @@ def _analyze(plan, out, sheets, config):
     radius = round(2*fps)
     previews = [dict(frame=f, from_frame=max(0,f-radius), to_frame=min(length,f+radius),
                      ids=[r['id'] for r in pending if r['frame']==f]) for f in order]
-    return dict(summary=summary, settings=config, audio_streams=streams, mapping_gaps=gaps,
+    result = dict(summary=summary, settings=config, audio_streams=streams, mapping_gaps=gaps,
                 tracks=snapshot.get('tracks',[]), layers=snapshot.get('layers',[]),
                 reviews=reviews, preview_windows=previews,
                 sync=sync,pending=pending,missing_steps=missing,review_frames=order,
                 native_windows=windows,picture=picture,
                 sound=audio,unmeasured=unavailable,no_words=unknown)
+    if plan.get('captions') or plan.get('caption_gaps'):
+        sound = tracks['sound'] + normalize(plan.get('additional_sound', []), fps)
+        rows = {k:v.get('rows', []) for k,v in sources.items()}
+        rows.update(plan.get('caption_rows', {}))
+        report = captions.audit(plan.get('captions', []), sound, rows, fps, length,
+                                threshold_us=plan.get('caption_threshold_us', 500_000))
+        report['gaps'] = plan.get('caption_gaps', [])
+        report['summary']['gaps'] = len(report['gaps'])
+        summary['captions'] = report['summary']
+        result['captions'] = report
+    return result
 
 
 def load_plan(path, timeline=None):
@@ -432,9 +445,14 @@ def load_plan(path, timeline=None):
         import sys
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'adapters'))
         from chatcut_plan import snapshot
-        fresh = snapshot(plan['fps'], plan['sources'], read_json(timeline),
+        from chatcut_captions import attach
+        state = read_json(timeline)
+        fresh = snapshot(plan['fps'], plan['sources'], state,
                          beats=plan.get('beats',[]), roles=plan.get('roles'),
                          review_ids=plan.get('review_ids',[]))
+        attach(fresh, state, timeline, plan.get('caption_snapshot'))
+        if 'caption_threshold_us' in plan:
+            fresh['caption_threshold_us'] = plan['caption_threshold_us']
         fresh['decisions'] = plan.get('decisions',{})
         plan = fresh
     return plan
@@ -446,7 +464,7 @@ if __name__ == '__main__':
     parser.add_argument('--out',required=True,type=Path)
     parser.add_argument('--snapshot',type=Path,help='Full ChatCut timeline JSON for a fresh readback')
     parser.add_argument('--sheets',action='store_true')
-    parser.add_argument('--check',action='store_true',help='Also fail for pending sync, context or speech risks and unmeasured sound')
+    parser.add_argument('--check',action='store_true',help='Also fail for pending sync, context or speech risks, unmeasured sound or caption mapping gaps')
     args = parser.parse_args()
     plan = load_plan(args.plan,args.snapshot)
     result = audit(plan,args.out,args.sheets)
@@ -455,5 +473,6 @@ if __name__ == '__main__':
     if result['missing_steps']:
         raise SystemExit(2)
     if args.check and (result['pending'] or result['mapping_gaps'] or result['unmeasured'] or
+                       result.get('captions', {}).get('gaps') or
                        'unmeasured_edge' in result['summary']['flags']):
         raise SystemExit(3)

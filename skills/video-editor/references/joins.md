@@ -61,3 +61,29 @@ store("video-editor/current-review", receipt);
 After inspecting the result, supply `decisions[id] = {reason, receipt}` for each individually justified exception. The reason should state what you observed and why the edit works. Reuse a receipt only for the IDs and samples it covers. Check delivered timestamps against the output. Never manufacture receipts or bulk-clear alerts.
 
 A review requires nearby pictures bracketing the cut where possible. Sync, spacing and speech also require sound at the boundary. The receipt records sampled coverage only. It cannot prove continuous viewing or a correct interpretation. A changed local edit, source or mix invalidates related IDs. If a preview is unavailable, silent or truncated, report outstanding timestamps and actual coverage. Use the current project state for any correction.
+
+## Caption timing
+
+Run the same snapshot command after caption creation or import, after edits under captions and before delivery. With a current saved timeline under the project's `timelines/`, the ChatCut adapter follows its bound caption resource and visible tracks. It reads saved source transcripts when `sources[id].rows` is absent. No recognition job or caption write occurs. Disabled captions and empty tracks need no pass. Missing resources or unsupported clocks appear in `captions.gaps` and cause `--check` to return 3 unless a missing step takes precedence.
+
+For detached snapshots supply a fresh `caption_snapshot` in the input plan. Use the current timeline ID and all visible cards in timeline microseconds. Include source rows in the inventory. Drafts can supply the same array directly as `captions`. Never reuse draft cards as a readback.
+
+```json
+{
+  "caption_snapshot": {
+    "timeline_id": "cut",
+    "cards": [{"track":"sub","id":"c1","start_us":1200000,"end_us":2000000,"text":"Ready?"}]
+  },
+  "sources": {
+    "mic": {"kind":"audio","source_id":"mic","rows":[
+      {"start_us":200000,"end_us":1000000,"text":"Ready","precision":"word"}
+    ]}
+  }
+}
+```
+
+**Replacing the recognizer.** Populate the existing `sources[id].rows` contract for each source from any provider. Supply independent original-source microseconds for the placed ranges, deduplicated, with text and explicit precision. Even an empty list disables saved-transcript fallback for that source. Use segment precision when word times are unavailable. Supply corrected source rows when available. A partial transcript limits uniqueness to the supplied ranges. To replace the editor too, call `captions.audit(cards, sound, transcripts, fps, duration)` with normalized sound placements, a source-ID-to-rows mapping, exact fps and timeline duration in frames.
+
+Read `summary.captions` first. Inspect `captions.groups` for successive early or late cards and `captions.cards` for specific IDs and times. Each `delta_us` is caption minus mapped speech at the start and end. Positive means late. Compare first and last deltas for drift. A single edge may reflect a reading hold. The default `caption_threshold_us` of 500000 in the plan prioritizes review only. Word-level offsets, same-track overlaps, invalid ranges and intervals without mapped audio are observations. They do not automatically fail the edit or authorize retiming.
+
+The checker projects complete tokens through each enabled constant-rate sound placement, including separate narration. Mark known music or ambience as `ambient` to exclude it from speech matching. Match text exactly after case, punctuation and spacing normalization within one placement. Repetitions, order conflicts, short or rewritten text, cross-cut sentences and missing transcripts can remain unresolved. Segment matches provide coarse timing only. Report coverage limits. Check suspect passages in the composed preview, including any muted layers, recording changes, effects or incorrect ASR timing. A clean report cannot establish audible sync.

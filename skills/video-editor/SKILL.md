@@ -25,6 +25,8 @@ Use the model's audiovisual context for selection, pacing, causality and intent.
 
 Follow [join review](references/joins.md) on the plan and actual placements. Audit the full timeline snapshot, including unlinked sound and mix layers. Use original and composed evidence to decide whether a mismatch or discontinuity is deliberate. Distinguish structural checks from actual sampled review. Scope revisions to changed sequences and neighbors. Check exact source or viewer frames where precision matters.
 
+After creating or importing captions, changing placements under them, and before delivery or export, check [caption timing](references/joins.md#caption-timing) on the current timeline. Respect manual timing and verify suspected shifts against the mix.
+
 Refresh targets before writes. Preserve manual edits, original links, captions and unrelated tracks. Keep receipts for undo. Reread state before retrying uncertain writes. Report unresolved timestamps, coverage limits and useful timeline positions. On interruption resume from live state, the source inventory and notes.
 
 At the end of an editorial pass or a requested export, run the [preference checkpoint](references/taste.md#checkpoint). Skip it for technical probes and intermediate previews. No separate background agent or project monitoring is required.
