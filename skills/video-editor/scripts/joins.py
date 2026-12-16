@@ -11,6 +11,7 @@ from pathlib import Path
 import boundaries
 import media
 import overview
+import review
 from survey import SECOND, key_for, read_json, write_json
 
 
@@ -35,16 +36,17 @@ def normalize(items, fps):
     return sorted(result, key=lambda x:x['frame'])
 
 
-def continuous(items):
+def continuous(items, *, mapping_only=False):
     # A blade edit with no discontinuity does not break an action or a word.
     runs = []
     for c in items:
         prev = runs[-1] if runs else None
         if (prev and prev['source'] == c['source'] and prev['end'] == c['frame']
                 and abs(prev['end_us']-c['in_us']) <= 1 and prev['step'] == c['step']
-                and not prev.get('fade_out') and not c.get('fade_in')
-                and prev.get('gain_db',0) == c.get('gain_db',0)
-                and prev.get('role') == c.get('role')):
+                and (mapping_only or (
+                    not prev.get('fade_out') and not c.get('fade_in')
+                    and prev.get('gain_db',0) == c.get('gain_db',0)
+                    and prev.get('role') == c.get('role')))):
             prev.update(end=c['end'],end_us=c['end_us'],fade_out=c.get('fade_out',0))
             prev['frames'] += c['frames']
         else:
@@ -175,8 +177,8 @@ def pack(groups, size, prefix, out):
                 row.update(join_sheet=str(file), join_row=i, join_samples_us=[x[0] for x in group[i][1]])
 
 
-def sound_checks(items, sources, cache):
-    edges, unavailable, data = [], {}, {}
+def sound_checks(items, sources, cache, config):
+    edges, unavailable, data, streams = [], {}, {}, {}
     for c in items:
         source = c['source']
         if source not in data:
@@ -184,12 +186,14 @@ def sound_checks(items, sources, cache):
             samples = []
             if meta.get('path'):
                 try:
-                    samples = boundaries.levels(meta['path'], cache)
+                    streams[source] = {}
+                    samples = boundaries.levels(meta['path'], cache, meta.get('audio_index'),
+                                                stream_info=streams[source])
                 except (OSError,ValueError) as error:
                     unavailable[source] = str(error)
             else:
                 unavailable[source] = 'No audio path'
-            data[source] = boundaries.Evidence(meta.get('rows',[]), samples)
+            data[source] = boundaries.Evidence(meta.get('rows',[]), samples, config)
         for incoming, key in [(True,'fade_in'),(False,'fade_out')]:
             e = data[source].edge(c,incoming,round(c.get(key,0)*c['step']))
             e.update(source=source,frame=c['frame'] if incoming else c['end'],role=c.get('role','unknown'))
@@ -203,10 +207,10 @@ def sound_checks(items, sources, cache):
             right['risks'].append('overlap' if spacing < 0 else 'gap')
         elif left['rms_db'] is not None and right['rms_db'] is not None:
             delta = round(right['rms_db']-left['rms_db'],1)
-            if abs(delta) >= 10:
+            if abs(delta) >= config['level_jump_db']:
                 right['change_db'] = delta
                 right['risks'].append('level_jump')
-    return edges, unavailable, [s for s,d in data.items() if not d.words]
+    return edges, unavailable, [s for s,d in data.items() if not d.words], streams
 
 
 def crosses_exchange(row, beats):
@@ -256,13 +260,69 @@ def review_windows(picture, audio, missing, sources, priority):
     return sorted(requests, key=lambda r: rank.get(r['frame'], -1))
 
 
-def audit(plan, out, sheets=False):
+def sync_checks(tracks):
+    """Compare the actual lanes before continuous() coalesces edit boundaries."""
+    def evidence(c):
+        return [c['source'], c['frame'], c['frames'], c['in_us'], str(c['step'])]
+
+    events = {}
+    for lane, clips in tracks.items():
+        for i, c in enumerate(clips):
+            events.setdefault(c['frame'], []).append((lane, i, c))
+            events.setdefault(c['end'], []).append((lane, i, None))
+    active = {k:{} for k in tracks}
+    cuts = sorted(events)
+    silent = None
+    for f, end in zip(cuts, cuts[1:]):
+        for lane, i, c in events[f]:
+            if c is None:
+                del active[lane][i]
+            else:
+                active[lane][i] = c
+        v, a = (list(active[k].values()) for k in ('picture','sound'))
+        # A contiguous montage needs one coverage decision. Keep every shot in its fingerprint.
+        if len(v) == 1 and not a:
+            if silent is None:
+                silent = dict(frame=f, reasons=['coverage'], picture=[], sound=[])
+            silent['end'] = end
+            silent['picture'].append(evidence(v[0]))
+            continue
+        if silent is not None:
+            yield silent
+            silent = None
+        if not v and not a:
+            continue
+        reasons = []
+        if len(v) != 1 or len(a) != 1:
+            reasons.append('coverage')
+        else:
+            x, y = v[0], a[0]
+            if x['source'] != y['source']:
+                reasons.append('source')
+            if x['step'] != y['step']:
+                reasons.append('rate')
+            # Compare at the shared frame, allowing independent microsecond rounding.
+            def at(c):
+                return c['in_us'] + (f-c['frame'])*c['step']
+            if abs(at(x)-at(y)) > 1:
+                reasons.append('offset')
+            if 'linked_audio' in x and y['item_id'] not in x['linked_audio']:
+                reasons.append('unlinked')
+        if reasons:
+            yield dict(frame=f, end=end, reasons=reasons, picture=list(map(evidence,v)),
+                       sound=list(map(evidence,a)))
+    if silent is not None:
+        yield silent
+
+
+def audit(plan, out, sheets=False, tuning=None):
+    config = boundaries.settings(tuning)
     out.mkdir(parents=True, exist_ok=True, mode=0o700)
     fps = Fraction(str(plan['fps']))
     sources = plan['sources']
     tracks = {k:normalize(plan[k],fps) for k in ('picture','sound')}
-    if not any(tracks.values()):
-        raise ValueError('Empty edit')
+    if not any(tracks.values()) and not plan.get('snapshot',{}).get('gaps'):
+        raise ValueError('Empty edit or no enabled audio/video placements')
     for track in tracks.values():
         for clip in track:
             if clip['source'] not in sources:
@@ -271,11 +331,11 @@ def audit(plan, out, sheets=False):
             if length is not None and (type(length) is not int or clip['end_us'] > length+1):
                 raise ValueError('Placement exceeds source duration: '+clip['source'])
     picture = picture_checks(tracks['picture'])
-    runs = {kind:continuous(items) for kind,items in tracks.items()}
-    audio, unavailable, unknown = sound_checks(runs['sound'],sources,out)
+    runs = {kind:continuous(items, mapping_only=True) for kind,items in tracks.items()}
+    audio, unavailable, unknown, streams = sound_checks(continuous(tracks['sound']),sources,out,config)
     missing = story(plan.get('beats',[]),runs)
     risks = Counter(code for edge in audio for code in edge['risks'])
-    priority = {'inside_word':5,'fade_on_word':4,'tight_word':3,'unknown_dialogue':3,
+    priority = {'inside_word':5,'fade_on_word':4,'tight_word':3,'unknown_dialogue':3,'segment_overlap':3,
                 'active_edge':2,'level_jump':1}
     queue = {}
     for edge in audio:
@@ -294,43 +354,68 @@ def audit(plan, out, sheets=False):
                 (gap and crosses_exchange(row, plan.get('beats', [])))):
             row['context_risk'] = True
             queue[row['frame']] = max(6, queue.get(row['frame'], 0))
+    sync = list(sync_checks(tracks))
+    for row in sync:
+        queue[row['frame']] = 12
     order = sorted(queue,key=lambda f:(-queue[f], f))
     windows = review_windows(picture, audio, missing, sources, order)
-    pending = []
-    decisions = plan.get('decisions',{})
+    for row in sync:
+        for lane in ('picture','sound'):
+            for source, frame, _, origin, step in row[lane]:
+                at = origin + round((max(frame,row['frame'])-frame)*Fraction(step))
+                stop = min(at+2*SECOND, sources[source].get('duration_us',at+2*SECOND))
+                windows.append(dict(frame=max(frame,row['frame']),source=source,
+                                    start_us=max(0,at-2*SECOND),end_us=stop,reason='sync_'+lane))
+    reviews = []
     fingerprints = {}
-    for source in {c['source'] for track in tracks.values() for c in track}:
-        meta = sources[source]
+    snapshot = plan.get('snapshot', {})
+    for source, meta in sources.items():
         if meta.get('path'):
             try:
                 fingerprints[source] = key_for(media.source_identity(Path(meta['path']).resolve(strict=True)))
             except OSError:
                 fingerprints[source] = 'unavailable'
 
-    def require(kind, evidence, frame, ids):
-        identity = [fingerprints.get(s) for s in ids]
-        signature = json.dumps([plan['fps'],kind,identity,evidence],sort_keys=True).encode()
-        key = hashlib.sha256(signature).hexdigest()[:16]
-        note = decisions.get(key)
-        if not isinstance(note,str) or not note.strip():
-            pending.append(dict(id=key, kind=kind, frame=frame))
+    def require(kind, evidence, frame, end=None):
+        reviews.append(review.assess(plan, fingerprints, kind, evidence, frame, end))
     for row in picture:
         if row.get('context_risk'):
-            ids = [row['source'], row.get('previous', row['source'])]
-            require('omission' if 'omitted_us' in row else 'context',row,row['frame'],ids)
+            require('omission' if 'omitted_us' in row else 'context',row,row['frame'])
+    for row in sync:
+        require('sync',row,row['frame'],row['end'])
     if sheets:
         make_sheets(picture,sources,out)
     for i,edge in enumerate(audio):
-        if set(edge['risks']) & {'inside_word','fade_on_word','tight_word','unknown_dialogue','gap','overlap'}:
+        if set(edge['risks']) & {'inside_word','fade_on_word','tight_word','unknown_dialogue','segment_overlap','gap','overlap'}:
             # Include the opposite side so replacing a neighbor invalidates approval.
             pair = audio[i:i+2] if i%2 else audio[max(0,i-1):i+1]
             kind = 'spacing' if set(edge['risks']) & {'gap','overlap'} else 'speech'
-            require(kind,[edge['side'],pair],edge['frame'],[e['source'] for e in pair])
-    summary = dict(picture_clips=len(tracks['picture']), omissions=sum('omitted_us' in p for p in picture),
+            require(kind,[edge['side'],pair],edge['frame'])
+    pending = [r for r in reviews if r['status'] in ('pending','needs_preview')]
+    gaps = list(snapshot.get('gaps', []))
+    for source in sorted({c['source'] for c in tracks['sound']}):
+        meta = sources[source]
+        info = streams.get(source, {})
+        if (info.get('count',meta.get('audio_streams',1)) > 1 and
+                (type(meta.get('playback_audio_index')) is not int or
+                 meta['playback_audio_index'] != info.get('index',meta.get('audio_index')))):
+            spans = [[c['frame'],c['end']] for c in tracks['sound'] if c['source']==source]
+            gaps.append(dict(source=source, reason='editor_audio_stream_unverified', intervals=spans))
+    summary = dict(scope='snapshot' if snapshot else 'draft',
+                   story='declared_steps' if plan.get('beats') else 'not_assessed',
+                   mapping_gaps=len(gaps), reviewed_samples=sum(r['status']=='reviewed_sample' for r in reviews),
+                   sync_risks=len(sync), picture_clips=len(tracks['picture']), omissions=sum('omitted_us' in p for p in picture),
                    audio_edges=len(audio), flags=dict(risks), unmeasured_sources=len(unavailable),
                    no_words=len(unknown), beats=len(plan.get('beats',[])), missing_steps=len(missing),
                    review_frames=len(order),pending=len(pending))
-    return dict(summary=summary,pending=pending,missing_steps=missing,review_frames=order,
+    length = snapshot['duration'] if snapshot else max(c['end'] for lane in tracks.values() for c in lane)
+    radius = round(2*fps)
+    previews = [dict(frame=f, from_frame=max(0,f-radius), to_frame=min(length,f+radius),
+                     ids=[r['id'] for r in pending if r['frame']==f]) for f in order]
+    return dict(summary=summary, settings=config, audio_streams=streams, mapping_gaps=gaps,
+                tracks=snapshot.get('tracks',[]), layers=snapshot.get('layers',[]),
+                reviews=reviews, preview_windows=previews,
+                sync=sync,pending=pending,missing_steps=missing,review_frames=order,
                 native_windows=windows,picture=picture,
                 sound=audio,unmeasured=unavailable,no_words=unknown)
 
@@ -339,14 +424,28 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('plan', type=Path)
     parser.add_argument('--out',required=True,type=Path)
+    parser.add_argument('--snapshot',type=Path,help='Full ChatCut timeline JSON for a fresh readback')
+    parser.add_argument('--tuning',type=Path,help='Local analysis overrides for this replay only')
     parser.add_argument('--sheets',action='store_true')
-    parser.add_argument('--check',action='store_true',help='Also fail for pending context or speech risks and unmeasured sound')
+    parser.add_argument('--check',action='store_true',help='Also fail for pending sync, context or speech risks and unmeasured sound')
     args = parser.parse_args()
-    result = audit(read_json(args.plan),args.out,args.sheets)
-    write_json(args.out/'joins.json',result)
+    if args.tuning and args.check:
+        parser.error('Replay settings cannot certify a delivery')
+    plan = read_json(args.plan)
+    if args.snapshot:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'adapters'))
+        from chatcut_plan import snapshot
+        fresh = snapshot(plan['fps'], plan['sources'], read_json(args.snapshot),
+                         beats=plan.get('beats',[]), roles=plan.get('roles'),
+                         review_ids=plan.get('review_ids',[]))
+        fresh['decisions'] = plan.get('decisions',{})
+        plan = fresh
+    result = audit(plan,args.out,args.sheets,read_json(args.tuning) if args.tuning else None)
+    write_json(args.out/('replay.json' if args.tuning else 'joins.json'),result)
     print(json.dumps(result['summary']))
     if result['missing_steps']:
         raise SystemExit(2)
-    if args.check and (result['pending'] or result['unmeasured'] or
+    if args.check and (result['pending'] or result['mapping_gaps'] or result['unmeasured'] or
                        'unmeasured_edge' in result['summary']['flags']):
         raise SystemExit(3)

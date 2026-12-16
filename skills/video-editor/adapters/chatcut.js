@@ -35,7 +35,7 @@
       if (seen.has(id)) continue;
       seen.add(id);
       result.rows.push({start_us:w.startUs,end_us:w.endUs,text:w.text,
-        speaker:w.speaker,precision:w.timing,segment:w.segmentIndex,word:w.wordIndex});
+        speaker:w.speaker,precision:w.timing ?? (w.wordIndex == null ? "segment" : "word"),segment:w.segmentIndex,word:w.wordIndex});
     }
   }
   await consume(first,start_us,end_us);

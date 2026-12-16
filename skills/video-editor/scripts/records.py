@@ -14,7 +14,9 @@ def describe(src):
     key = survey.key_for(media.source_identity(path))
     duration, _, audio = media.probe(path)
     return dict(source=str(path), key=key, duration_us=duration,
-                has_audio=audio is not None, pages=[])
+                has_audio=audio is not None, pages=[],
+                audio_index=audio.get('index') if audio else None,
+                audio_streams=audio.get('stream_count', 1) if audio else 0)
 
 
 def record(src, key, note):

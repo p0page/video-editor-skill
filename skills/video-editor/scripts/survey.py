@@ -39,7 +39,7 @@ def key_for(identity):
 def inputs(src, identity, length, video, sound):
     # Reuse an existing set of proxies, never populate a cold cache for a survey.
     limit = 24 * media.MIB
-    span, files = media.proxy_layout(media.CACHE_DIR, identity, length, limit)
+    span, files = media.proxy_layout(media.CACHE_DIR, identity, length, limit, sound)
     if all(p.is_file() and not p.is_symlink() and 0 < p.stat().st_size <= limit for p in files):
         parts = []
         try:

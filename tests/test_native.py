@@ -81,7 +81,11 @@ class NativeTest(unittest.TestCase):
         for start in (29,32):
             items[1]['startFrame'] = start
             r = joins.audit(chatcut_plan.plan(30,sources,items,items), self.root)
-            self.assertEqual({x['kind'] for x in r['pending']},{'context','spacing'})
+            expected = {'context','spacing'}
+            if start < 30:
+                expected.add('sync')
+                self.assertEqual(r['sync'][0]['reasons'], ['coverage'])
+            self.assertEqual({x['kind'] for x in r['pending']}, expected)
             self.assertIn(start,r['review_frames'])
 
     def test_native_risk_and_missing_trigger(self):
@@ -92,7 +96,7 @@ class NativeTest(unittest.TestCase):
         beats = [dict(name='exchange',within=[0,60],steps=steps)]
         with patch.object(joins,'make_sheets',side_effect=AssertionError('no sheets')):
             def audit(**kw):
-                return joins.audit(chatcut_plan.plan(30,sources,items,[],**kw),self.root)
+                return joins.audit(chatcut_plan.plan(30,sources,items,items,**kw),self.root)
             self.assertFalse(audit()['pending'])
             self.assertTrue(audit(review_ids={'b'})['pending'])
             result = audit(beats=beats)

@@ -46,7 +46,9 @@ The [survey guide](skills/video-editor/references/survey.md) describes how to re
 
 ## Cut review
 
-[Join review](skills/video-editor/references/joins.md) compares retained shots with omitted footage, checks whether an action and its response survive the cut, and flags word boundaries, fades and abrupt level changes. The model identifies which moments belong together. The local checker uses source ranges, transcript timestamps and cached 20 ms audio levels. It suggests native windows for uncertain joins without a survey dependency. It works on a proposed edit and on placements read back from the editor. It never edits the timeline itself.
+[Join review](skills/video-editor/references/joins.md) compares retained shots with omitted footage, checks whether an action and its response survive the cut, and flags word boundaries, fades and abrupt level changes. The model identifies which moments belong together. The local checker uses source ranges, transcript timestamps and cached 20 ms audio levels. It suggests native windows for uncertain joins without a survey dependency. It checks proposed edits and complete ChatCut timeline snapshots, including unlinked sound and mix changes. A draft explanation is separate from sampled review of a rendered cut. A structural pass cannot establish editorial quality.
+
+Use [analysis experiments](skills/video-editor/references/joins.md#analysis-experiments) for local threshold comparisons. A replay writes a separate report and never updates defaults. Keep project evidence and candidate settings outside the repository.
 
 ## Privacy and development
 

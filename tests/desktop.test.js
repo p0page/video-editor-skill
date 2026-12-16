@@ -42,3 +42,14 @@ test('transcript requests use the same filter before reading project JSON', asyn
   const r=await transcript({projectId:'p',assetId:'a',end_us:1000000});
   assert.equal(r.rows[0].text,'line');
 });
+
+test('sentence-only ChatCut results retain coarse precision', async () => {
+  const {transcript}=adapter({async mcp__chatcut_desktop__inspect_asset() {
+    return {content:[{type:'text',text:JSON.stringify({asset:{transcript:{state:'ready'}},
+      transcript:[{segmentIndex:1,startUs:0,endUs:900000,text:'one line'},
+                  {segmentIndex:2,wordIndex:0,startUs:900000,endUs:1000000,text:'two'}]})}]};
+  }});
+  const {rows}=await transcript({projectId:'p',assetId:'a',end_us:1000000});
+  assert.equal(rows[0].precision,'segment');
+  assert.equal(rows[1].precision,'word');
+});

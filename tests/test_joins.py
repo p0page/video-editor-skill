@@ -24,7 +24,7 @@ def draft(picture=(), sound=(), words=(), beats=()):
 
 
 def word(a,b,text='word'):
-    return dict(start_us=a,end_us=b,text=text)
+    return dict(start_us=a,end_us=b,text=text,precision="word")
 
 
 class JoinTest(unittest.TestCase):
@@ -37,7 +37,8 @@ class JoinTest(unittest.TestCase):
         return joins.audit(p,self.out,sheets)
 
     def test_find_omission_before_model_has_named_any_action(self):
-        p = draft([clip(0,0,30),clip(30,16_000_000,30)])
+        v = [clip(0,0,30),clip(30,16_000_000,30)]
+        p = draft(v, [dict(c) for c in v])
         r = self.run_plan(p, True)
         self.assertEqual(r['picture'][0]['omitted_us'],[1_000_000,16_000_000])
         self.assertTrue(r['picture'][0]['inspect_source'])
@@ -76,6 +77,7 @@ class JoinTest(unittest.TestCase):
             word(0,800000),word(820000,980000),word(1030000,1200000)])
         with patch.object(boundaries,'levels',return_value=[[t,-55] for t in range(0,2000000,20000)]):
             p['sources']['s']['path'] = 'fixture'
+            p['picture'] = p['sound']
             r = self.run_plan(p)
         out = r['sound'][-1]
         self.assertEqual(out['margin_us'],20000)
@@ -86,11 +88,13 @@ class JoinTest(unittest.TestCase):
     def test_inner_word_both_sides_and_false_silence(self):
         p = draft(sound=[clip(0,500000,30)],words=[word(0,2000000,'[2 seconds silent]'),
                   word(400000,600000),word(1480000,1600000)])
+        p['picture'] = p['sound']
         r = self.run_plan(p)
         self.assertEqual(r['summary']['flags']['inside_word'],2)
         self.assertEqual(len(r['pending']),2)
         self.assertTrue(r['unmeasured'])
         p['sound'] = [clip(0,0,30),clip(30,1000000,30)]
+        p['picture'] = p['sound']
         p['sources']['s']['rows'] = [word(970000,1120000)]
         self.assertFalse(self.run_plan(p)['review_frames'])
 
@@ -106,6 +110,7 @@ class JoinTest(unittest.TestCase):
     def test_priority_and_missing_words(self):
         p = draft(sound=[clip(0,0,30,role='ambient'),clip(30,0,30,'b',role='dialogue')],
                   words=[word(900000,1100000)])
+        p['picture'] = [dict(c) for c in p['sound']]
         r = self.run_plan(p)
         self.assertIn('unknown_dialogue',r['sound'][-1]['risks'])
         self.assertNotIn('candidates',r['sound'][-1])
@@ -116,7 +121,7 @@ class JoinTest(unittest.TestCase):
         p['decisions'] = {x['id']:'Reviewed original timing' for x in r['pending']}
         self.assertFalse(self.run_plan(p)['pending'])
         p['sound'][-1]['fade_out'] = 2
-        self.assertEqual(len(self.run_plan(p)['pending']),1)
+        self.assertTrue(self.run_plan(p)['pending'])
 
     def test_timeline_conversion_and_retime(self):
         item = dict(assetId='s',startFrame=97,durationFrames=30,sourceIn=2000000,
@@ -128,6 +133,47 @@ class JoinTest(unittest.TestCase):
             chatcut_plan.placement(dict(item,reverse=True))
         with self.assertRaises(ValueError):
             joins.normalize([clip(0,0,5,rate=0)],30)
+
+    def test_sync_checks_unlinked_items_and_binds_exceptions_to_timing(self):
+        v = dict(id='v',assetId='s',startFrame=0,durationFrames=60,sourceIn=0)
+        a = dict(v,id='a')
+        link = dict(kind='media-link',itemIds=['v','a'])
+        def check(sound, relations=(), notes=None):
+            p = chatcut_plan.plan(30,{'s':{},'b':{}},[v],sound,relations=relations)
+            p['decisions'] = notes or {}
+            return self.run_plan(p)
+        self.assertFalse(check([a],[link])['sync'])
+        self.assertEqual(check([a])['sync'][0]['reasons'],['unlinked'])
+        self.assertEqual(check([])['sync'][0]['reasons'],['coverage'])
+        self.assertEqual(check([a,dict(a,id='b')],[link])['sync'][0]['reasons'],['coverage'])
+        self.assertIn('rate',check([dict(a,speed=1.1)],[link])['sync'][0]['reasons'])
+        other = dict(a,assetId='b')
+        result = check([other])
+        self.assertEqual(result['sync'][0]['reasons'],['source','unlinked'])
+        notes = {result['pending'][0]['id']:'Checked the external recorder against the slate'}
+        self.assertFalse(check([other],notes=notes)['pending'])
+        self.assertTrue(check([dict(other,sourceIn=33333)],notes=notes)['pending'])
+
+    def test_music_only_run_keeps_all_shots_and_detects_stray_sound(self):
+        p = draft([clip(0,0,10),clip(10,0,10,'b'),clip(20,0,10)])
+        p['check_sync'] = True
+        r = self.run_plan(p)
+        self.assertEqual(len(r['sync']),1)
+        self.assertEqual(len(r['sync'][0]['picture']),3)
+        p['decisions'] = {r['pending'][0]['id']:'Music covers the full montage'}
+        self.assertFalse(self.run_plan(p)['pending'])
+        p['sound'] = [clip(13,0,2)]
+        self.assertEqual([s['frame'] for s in self.run_plan(p)['sync']],[0,13,15])
+        self.assertTrue(self.run_plan(p)['pending'])
+
+    def test_sync_compare_overlapping_source_time_across_split(self):
+        p = draft([clip(0,0,60)],[clip(0,0,20),clip(20,666667,40)])
+        self.assertFalse(self.run_plan(p)['sync'])
+        p['sound'][1]['in_us'] += 33333
+        risks = self.run_plan(p)['sync']
+        self.assertEqual([(r['frame'],r['end'],r['reasons']) for r in risks],[(20,60,['offset'])])
+        p['sound'].pop()
+        self.assertEqual(self.run_plan(p)['sync'][0]['reasons'],['coverage'])
 
     def test_end_to_end_local_scan_and_cli(self):
         path = self.out/'sample clip.mp4'
@@ -149,11 +195,14 @@ class JoinTest(unittest.TestCase):
             survey.write_json(self.out/'input.json',p)
             return subprocess.run([sys.executable,'-B',str(SKILL/'scripts/joins.py'),
                 str(self.out/'input.json'),'--out',str(self.out),'--check'],capture_output=True).returncode
+        self.assertEqual(status(),3)
+        self.assertEqual(r['sync'][0]['reasons'],['offset'])
+        p['decisions'] = {r['pending'][0]['id']:'Continuous test tone over picture jump'}
         self.assertEqual(status(),0)
         p['picture'][1]['review_context'] = True
         r = self.run_plan(p)
         self.assertEqual(status(),3)
-        p['decisions'] = {r['pending'][0]['id']:'Intentional ellipsis'}
+        p['decisions'][r['pending'][0]['id']] = 'Intentional ellipsis'
         self.assertEqual(status(),0)
         p['beats'] = [dict(name='turn',within=[0,60],steps=[
             ['picture','s',2000000,3000000],['picture','s',5200000,5500000]])]

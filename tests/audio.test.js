@@ -8,7 +8,7 @@ test('release failures, deduplicate, and reserve timeline listening time', async
   let state, calls = 0, fail = true;
   const read = vm.runInNewContext(fs.readFileSync(path.join(__dirname,
     '../skills/video-editor/scripts/native-audio.js'), 'utf8'), {
-    load: () => structuredClone(state),
+    load: k => k.endsWith("/limits") ? undefined : structuredClone(state),
     store: (_, value) => { state = structuredClone(value); },
     text() {}, audio() {},
     tools: { async mcp__codex_apps__video_understanding_video_view() {
@@ -46,7 +46,7 @@ test('native evidence maps returned samples across a proxy seam and never invent
       return {structuredContent:{source_ref:path,duration_seconds:120,has_audio:true}};
     },
     async mcp__codex_apps__video_understanding_video_view({start,end,modalities}){
-      const content=[{type:'text',text:'Frame at '+start+'.250 seconds.'},{type:'image'}];
+      const content=[{type:'text',text:'Frame at '+start+'.250 seconds.'},{type:'image',data:'mock'}];
       if(modalities.includes('audio')) content.push(
         {type:'text',text:'Audio samples ['+(start*24000)+', '+(end*24000)+') at 24000 Hz.'},
         {type:'audio',data:'mock'});
@@ -64,4 +64,45 @@ test('native evidence maps returned samples across a proxy seam and never invent
   assert.deepEqual(structuredClone(heard.heard_us),[[119000000,120000000],[120000000,121000000]]);
   assert.equal((await watch({...args,listen:true})).heard_us.length,0);
   assert.equal(played,2);
+});
+
+test('audio limits never suppress a denser view, and receipts require delivered content', async () => {
+  const stored = new Map([['video-editor/dir','/skill'],
+    ['video-editor/limits',{frames:30,selectMs:4000,totalMs:8000}]]);
+  const get = file => fs.readFileSync(path.join(__dirname,'../skills/video-editor/scripts/'+file+'.js'),'utf8');
+  stored.set('video-editor/native-audio-reader',get('native-audio'));
+  const calls = [];
+  const ctx = {load:k=>stored.get(k),store:(k,v)=>stored.set(k,v),text(){},image(){},audio(){},tools:{
+    async exec_command({cmd}) {
+      const start = Number(/--start-us (\d+)/.exec(cmd)[1]);
+      return {exit_code:0,output:JSON.stringify({media_id:'m',path:'/clip',input_origin_us:0,
+        input_duration_us:8000000,read_start_us:start,read_end_us:start+4000000})};
+    },
+    async mcp__codex_apps__video_understanding_get_metadata(){
+      return {structuredContent:{source_ref:'video',duration_seconds:8,has_audio:true}};
+    },
+    async mcp__codex_apps__video_understanding_video_view({start,fps,modalities}){
+      calls.push([fps,modalities.join(',')]);
+      const content=[{type:'text',text:'Frame at '+start+'.100 seconds.'},{type:'image',data:'mock'},
+        {type:'text',text:'Frame at '+start+'.500 seconds.'}];
+      if(modalities.includes('audio')) content.push(
+        {type:'text',text:'Audio samples ['+(start*24000)+', '+((start+4)*24000)+') at 24000 Hz.'},
+        {type:'audio',data:'mock'});
+      return {content};
+    }
+  }};
+  const watch = vm.runInNewContext(get('native-media'),ctx);
+  const args={path:'/clip',start_us:0,end_us:4000000,listen:true,fps:1};
+  await watch(args);
+  const detail = await watch({...args,fps:7});
+  assert.deepEqual(Array.from(detail.frames_us),[100000]);
+  assert.equal(detail.heard_us.length,0);
+  const second = {...args,start_us:4000000,end_us:8000000};
+  assert.deepEqual(Array.from((await watch(second)).frames_us),[4100000]);
+  const result = await watch({...second,review:true,preview:{timeline_id:'tl',ids:['risk'],from_frame:50}});
+  assert.deepEqual(structuredClone(result.preview),{timeline_id:'tl',ids:['risk'],from_frame:50,media_ids:['m']});
+  assert.deepEqual(structuredClone(result.heard_us),[[4000000,8000000]]);
+  assert.deepEqual(calls,[[1,'frames,audio'],[7,'frames'],[1,'frames'],[1,'frames,audio']]);
+  assert.equal(stored.get('video-editor/native-audio-budget-v1').milliseconds,8000);
+  await assert.rejects(watch({...args,fps:8}),/configured/);
 });

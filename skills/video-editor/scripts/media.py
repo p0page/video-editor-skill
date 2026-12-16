@@ -55,7 +55,7 @@ def seconds(value):
     return f"{Decimal(value) / US_PER_SECOND:.6f}"
 
 
-def probe(path):
+def probe(path, audio_index=None, *, require_video=True):
     raw = run([
         media_tool("ffprobe"), "-v", "error", "-show_format", "-show_streams",
         "-of", "json", str(path),
@@ -68,13 +68,19 @@ def probe(path):
         and not stream.get("disposition", {}).get("attached_pic")
     ]
     audios = [stream for stream in streams if stream.get("codec_type") == "audio"]
-    if not videos:
+    if require_video and not videos:
         raise ValueError(f"No video stream: {path}")
-    video = max(videos, key=lambda stream: stream.get("disposition", {}).get("default", 0))
+    video = max(videos, default=None, key=lambda stream: stream.get("disposition", {}).get("default", 0))
     audio = max(
         audios, key=lambda stream: stream.get("disposition", {}).get("default", 0),
         default=None,
     )
+    if audio_index is not None:
+        audio = next((a for a in audios if a['index'] == audio_index), None)
+        if not audio or type(audio_index) is not int:
+            raise ValueError("Audio stream index not in source")
+    if audio:
+        audio['stream_count'] = len(audios)
     try:
         duration_us = microseconds(info["format"]["duration"])
     except (KeyError, InvalidOperation, ValueError, OverflowError):
@@ -207,12 +213,15 @@ def read_info(path, out, origin, start, end, duration, length, hit, audio):
         "delivery": "original" if out == path else "proxy",
         "cache_hit": hit, "size_bytes": out.stat().st_size,
         "has_audio": audio is not None, "input_duration_us": duration,
+        "audio_index": audio["index"] if audio else None,
         "media_duration_us": length, "input_origin_us": origin,
         "read_start_us": start - origin, "read_end_us": min(end - origin, length)
     }
 
 
-def proxy_layout(root, identity, duration_us, limit):
+def proxy_layout(root, identity, duration_us, limit, audio=None):
+    if audio and audio.get("stream_count", 1) > 1:
+        identity = (*identity, "audio", audio["index"])
     key = hashlib.sha256(json.dumps([PROFILE, identity, limit]).encode()).hexdigest()
     # Use one file for ordinary short sources. Longer sources have stable
     # source-aligned parts. A read across a seam returns both local ranges.
@@ -230,11 +239,12 @@ def prepare(args, path, identity, start, end, duration_us, video, audio):
         raise ValueError("Expected a positive max-mib.")
     if source_identity(path) != identity:
         raise ValueError("The source changed while reading metadata.")
-    if not args.proxy and identity[3] <= limit and compatible(path, video, audio):
+    if (not args.proxy and identity[3] <= limit and compatible(path, video, audio)
+            and (not audio or audio.get("stream_count", 1) == 1)):
         return read_info(path, path, 0, start, end, duration_us, duration_us, False, audio)
     root = args.cache_dir.expanduser().resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    span, outputs = proxy_layout(root, identity, duration_us, limit)
+    span, outputs = proxy_layout(root, identity, duration_us, limit, audio)
     parts = []
     # Serialize local encodes, including cleanup, across simultaneous requests.
     with (root / ".video-editor.lock").open("a") as lock:
@@ -306,6 +316,7 @@ def main():
     process = commands.add_parser("prepare", help="Return a direct path or an on-demand proxy")
     for command in (plan, process):
         command.add_argument("path", type=Path, help="Local video file")
+        command.add_argument("--audio-index", type=int, help="Absolute source stream index")
         command.add_argument("--start-us", type=int, help="Inclusive input position")
         command.add_argument("--end-us", type=int, help="Exclusive input position")
     plan.add_argument("--window-seconds", default="120")
@@ -319,7 +330,7 @@ def main():
         if not path.is_file():
             raise ValueError(f"Expected a local regular file: {path}")
         identity = source_identity(path)
-        duration_us, video, audio = probe(path)
+        duration_us, video, audio = probe(path, args.audio_index)
         start, end = source_range(args, duration_us)
         if args.command == "windows":
             result = {
