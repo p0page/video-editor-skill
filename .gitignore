@@ -13,6 +13,7 @@
 !/skills/video-editor/adapters/
 !/tests/
 !/tools/
+!/docs/
 
 # Block runtime data, even inside tracked directories.
 **/.env*

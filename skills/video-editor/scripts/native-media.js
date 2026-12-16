@@ -57,7 +57,7 @@
         for (const b of blocks) {
           if (b.type==="text") {
             if (/^Frame at /.test(b.text)) nextFrame=b.text;
-            if (/^Audio samples /.test(b.text)) nextAudio=b.text;
+            if (/^Audio (?:samples )?\[/.test(b.text)) nextAudio=b.text;
           }
           if (b.type==="image" && b.data && nextFrame) { label(nextFrame); nextFrame=null; }
           if (b.type==="audio" && b.data && nextAudio) { label(nextAudio); nextAudio=null; }
@@ -70,9 +70,12 @@
           if (t >= start_us && t < end_us) evidence.frames_us.push(t);
         }
         const sound = /^Audio samples \[(\d+),\s*(\d+)\) at (\d+) Hz/.exec(s);
-        if (hear && sound && Number(sound[3]) > 0) {
-          const a = Math.max(start_us, bound(sound[1]/sound[3]));
-          const b = Math.min(end_us, bound(sound[2]/sound[3]));
+        const seconds = /^Audio \[(\d+(?:\.\d+)?)s,\s*(\d+(?:\.\d+)?)s[\])]/.exec(s);
+        const pair = seconds || sound;
+        const scale = seconds ? 1 : Number(sound?.[3]);
+        if (hear && pair && scale > 0) {
+          const a = Math.max(start_us, bound(start), bound(pair[1]/scale));
+          const b = Math.min(end_us, bound(end), bound(pair[2]/scale));
           if (a < b) evidence.heard_us.push([a,b]);
         }
       }

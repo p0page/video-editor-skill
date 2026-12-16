@@ -106,3 +106,23 @@ test('audio limits never suppress a denser view, and receipts require delivered 
   assert.equal(stored.get('video-editor/native-audio-budget-v1').milliseconds,8000);
   await assert.rejects(watch({...args,fps:8}),/configured/);
 });
+
+test('second-based audio labels require an audio block and map to the requested source part', async () => {
+  const script = name => fs.readFileSync(path.join(__dirname,'../skills/video-editor/scripts/'+name+'.js'),'utf8');
+  const stored = new Map([['video-editor/dir','/skill'],['video-editor/native-audio-reader',script('native-audio')]]);
+  const part = {media_id:'second',path:'/part',input_duration_us:180000000,input_origin_us:120000000,
+                read_start_us:1500000,read_end_us:2000000};
+  const ctx = {load:k=>stored.get(k),store:(k,v)=>stored.set(k,v),text(){},audio(){},image(){},tools:{
+    async exec_command(){return {exit_code:0,output:JSON.stringify(part)}},
+    async mcp__codex_apps__video_understanding_get_metadata(){
+      return {structuredContent:{source_ref:'ref',duration_seconds:60,has_audio:true}};
+    },
+    async mcp__codex_apps__video_understanding_video_view(){
+      return {content:[{type:'text',text:'Audio [1.500s, 2.000s]'},{type:'audio',data:'mock'},
+                       {type:'text',text:'Audio [1.600s, 1.700s]'}]};
+    }
+  }};
+  const watch=vm.runInNewContext(script('native-media'),ctx);
+  const evidence=await watch({path:'/file',start_us:121500000,end_us:122000000,listen:true});
+  assert.deepEqual(structuredClone(evidence.heard_us),[[121500000,122000000]]);
+});

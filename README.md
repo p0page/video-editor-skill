@@ -6,23 +6,24 @@ One model reviews sparse native video windows across the originals, looks closer
 
 ## Install on macOS
 
-Use Python 3.9 or newer and FFmpeg with ffprobe. The scripts can also use the helpers bundled with ChatCut Desktop. Timeline editing requires a working ChatCut Desktop MCP connection in Codex. Native video review requires Video Understanding and a model that can receive the requested media.
+**Give your agent this request**
 
-From a terminal, clone the repository and link just the skill directory. The guard leaves any existing install untouched.
+> Install https://github.com/p0page/video-editor-skill for Codex on this Mac. Follow docs/installation.md through verification. Preserve existing installations and settings. Test only with the generated sample, which may be sent to Video Understanding. Do not import media or change projects. Report any steps that still need me.
+
+**Agents should start with the [installation runbook](docs/installation.md).** It covers dependencies, [ChatCut Desktop setup](docs/chatcut-setup.md), live checks and [recovery](docs/troubleshooting.md). Use a local macOS 13+ desktop, Git and Python 3.9+. Full editing also needs ChatCut Desktop with its local MCP, FFmpeg and ffprobe (bundled helpers work), and a Codex session with Video Understanding, image/audio input and the JavaScript tool runtime.
+
+For an existing environment, run these commands from a persistent parent directory. Reuse an existing checkout instead of cloning twice.
 
 ```sh
-git clone https://github.com/p0page/video-editor-skill.git
-cd video-editor-skill
-skills="${CODEX_HOME:-$HOME/.codex}/skills"
-mkdir -p "$skills"
-if [ ! -e "$skills/video-editor" ] && [ ! -L "$skills/video-editor" ]; then
-  ln -s "$PWD/skills/video-editor" "$skills/video-editor"
-else
-  echo "An installation already exists. Check it before replacing it."
-fi
+git clone https://github.com/p0page/video-editor-skill.git &&
+cd video-editor-skill &&
+python3 -B tools/install.py &&
+python3 -B tools/doctor.py
 ```
 
-Open a new Codex conversation and invoke `$video-editor`. For example, ask it to review selected clips and suggest a sequence before changing the timeline. For subsequent edits, point it at the same project. A symlink exposes your local changes immediately, including uncommitted edits.
+The installer links just the skill. It leaves global MCP and skill settings untouched. The doctor checks the local machine. **Finish [live verification](docs/installation.md#verify-in-codex)** before claiming the editor is ready. See [updates and removal](docs/installation.md#update-or-remove).
+
+In a new conversation, try `$video-editor` with a local clip and ask for a suggested sequence before editing. Keep using the same ChatCut project for revisions.
 
 ## Native viewing and private defaults
 
