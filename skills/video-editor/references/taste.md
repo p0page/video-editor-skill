@@ -13,7 +13,7 @@ When direct feedback warrants a checkpoint, use `python3 scripts/taste.py review
 - No new evidence is a normal result. Make no write and do not interrupt delivery.
 - A plausible inference from feedback may be saved with `suggest` and a short reason. It stays out of editing until explicitly confirmed. Never turn a single example into a universal rule. Do not re-propose a rejected idea in different words.
 - Use `add` for a stated ongoing preference or an explicitly requested project instruction. Limit a one-project rule to its project. Ordinary one-off requests can stay in the current brief. For a correction use the exact ID from the scoped read or review. Mention any changes briefly, distinguishing candidates from active rules.
-- If the same pass ends with an export, check once. Only the skill invocation runs this checkpoint.
+- If a checkpoint already covered this feedback, skip it on export.
 
 ## Commands
 

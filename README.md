@@ -1,8 +1,10 @@
 # video-editor-skill
 
-A Codex skill for reviewing local video and building editable rough cuts in ChatCut Desktop. It can also pick up an existing timeline after manual edits.
+A toolkit for editing local video from Codex. The active model, such as Astra, interprets picture and sound and decides how to edit. [ChatCut Desktop](skills/video-editor/adapters/chatcut.md) is the current editing backend. It manages originals, editable timelines, transcripts and previews.
 
-One model reviews sparse native video windows across the originals, looks closer where action or dialogue matters, and makes the cut in context. Source notes, proxy preparation and risk checks run locally. ChatCut handles the project, original media, existing transcripts, timeline operations and rendered previews.
+- **Find a moment.** Ask the model to watch or listen to local footage without creating a project.
+- **Make or revise a cut.** Work on the original media in ChatCut and continue after manual edits.
+- **Investigate a problem.** Ask about a specific cut, sync issue or subtitle without running a full review.
 
 ## Install on macOS
 
@@ -47,11 +49,9 @@ The [survey guide](skills/video-editor/references/survey.md) describes how to re
 
 ## Optional cut review
 
-Choose any subset with `--only picture sync speech story captions`, or skip the checker. The editing brief determines which evidence is useful. No review step is required for editing or export.
+[Local checks](skills/video-editor/references/checks.md) can run individually, together or be skipped. For example, `--only sync` compares production audio and picture, while `--only speech captions` focuses on dialogue and subtitle timing. No review step gates editing or export.
 
-[Join review](skills/video-editor/references/joins.md) compares retained shots with omitted footage, checks whether an action and its response survive the cut, and flags word boundaries, fades and abrupt level changes. The model identifies which moments belong together. The local checker uses source ranges, transcript timestamps and cached 20 ms audio levels. It suggests native windows for uncertain joins without a survey dependency. It checks proposed edits and complete ChatCut timeline snapshots, including unlinked sound and mix changes. A draft explanation is separate from sampled review of a rendered cut. A structural pass cannot establish editorial quality.
-
-[Caption timing](skills/video-editor/references/joins.md#caption-timing) uses the placed audio and independent source transcripts to flag possible shifts. The checker can use existing ChatCut timestamps or normalized rows from another recognizer. It never starts recognition or rewrites captions.
+[Join evidence](skills/video-editor/references/joins.md) covers source gaps, declared story beats and speech boundaries. [Caption timing](skills/video-editor/references/captions.md) uses independent timestamps from ChatCut or another recognizer. The model can [record sampled review](skills/video-editor/references/review.md) when a preview helps resolve a finding.
 
 Join audits automatically keep a [local history of measurements](tools/README.md) for up to 90 days, 2,000 entries or 64 MiB of payloads. Set `VIDEO_EDITOR_AUDIT_HISTORY=0` to disable it. This history is separate from project reports and preferences. It adds no model requests, background jobs or output to the edit. Development analysis requires an explicit request.
 
