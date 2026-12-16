@@ -16,6 +16,9 @@ import taste
 
 class NativeTest(unittest.TestCase):
     def setUp(self):
+        history = patch.dict('os.environ', {'VIDEO_EDITOR_AUDIT_HISTORY':'0'})
+        history.start()
+        self.addCleanup(history.stop)
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)

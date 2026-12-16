@@ -29,6 +29,9 @@ def word(a,b,text='word'):
 
 class JoinTest(unittest.TestCase):
     def setUp(self):
+        history = patch.dict('os.environ', {'VIDEO_EDITOR_AUDIT_HISTORY':'0'})
+        history.start()
+        self.addCleanup(history.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.out = Path(tmp.name)

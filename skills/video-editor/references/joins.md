@@ -61,7 +61,3 @@ store("video-editor/current-review", receipt);
 After inspecting the result, supply `decisions[id] = {reason, receipt}` for each individually justified exception. The reason should state what you observed and why the edit works. Reuse a receipt only for the IDs and samples it covers. Check delivered timestamps against the output. Never manufacture receipts or bulk-clear alerts.
 
 A review requires nearby pictures bracketing the cut where possible. Sync, spacing and speech also require sound at the boundary. The receipt records sampled coverage only. It cannot prove continuous viewing or a correct interpretation. A changed local edit, source or mix invalidates related IDs. If a preview is unavailable, silent or truncated, report outstanding timestamps and actual coverage. Use the current project state for any correction.
-
-## Analysis experiments
-
-Keep the normal defaults during editing. When investigating a confirmed false alarm or missed warning, rerun the same input with `--tuning "$CANDIDATE"` for a separate `replay.json`. The optional local JSON object accepts `margin_ms`, `quiet_db`, `search_ms` and `level_jump_db`. The report includes effective settings. Compare newly flagged and missed cases against actual media and user feedback across projects. Do not optimize for fewer warnings alone. Replay cannot run with `--check` or change defaults, budgets or private preferences. Promote a change only through a reviewed code change with regression tests.

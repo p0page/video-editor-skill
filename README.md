@@ -48,7 +48,7 @@ The [survey guide](skills/video-editor/references/survey.md) describes how to re
 
 [Join review](skills/video-editor/references/joins.md) compares retained shots with omitted footage, checks whether an action and its response survive the cut, and flags word boundaries, fades and abrupt level changes. The model identifies which moments belong together. The local checker uses source ranges, transcript timestamps and cached 20 ms audio levels. It suggests native windows for uncertain joins without a survey dependency. It checks proposed edits and complete ChatCut timeline snapshots, including unlinked sound and mix changes. A draft explanation is separate from sampled review of a rendered cut. A structural pass cannot establish editorial quality.
 
-Use [analysis experiments](skills/video-editor/references/joins.md#analysis-experiments) for local threshold comparisons. A replay writes a separate report and never updates defaults. Keep project evidence and candidate settings outside the repository.
+Join audits automatically keep a [local history of measurements](tools/README.md) for up to 90 days, 2,000 entries or 64 MiB of payloads. Set `VIDEO_EDITOR_AUDIT_HISTORY=0` to disable it. This history is separate from project reports and preferences. It adds no model requests, background jobs or output to the edit. Development analysis requires an explicit request.
 
 ## Privacy and development
 

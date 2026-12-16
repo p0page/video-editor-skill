@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import json
 import subprocess
 
@@ -21,6 +22,9 @@ def item(uid, asset, track, start=0, length=60):
 
 class ReviewTest(unittest.TestCase):
     def setUp(self):
+        history = patch.dict('os.environ', {'VIDEO_EDITOR_AUDIT_HISTORY':'0'})
+        history.start()
+        self.addCleanup(history.stop)
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.out = Path(tmp.name)
@@ -108,15 +112,18 @@ class ReviewTest(unittest.TestCase):
         inputs = dump('plan.json',dict(fps=30,sources=self.sources))
         timeline = dump('snapshot.json',self.tl)
         tuning = dump('candidate.json',dict(level_jump_db=12))
-        def invoke(*args):
-            return subprocess.run([sys.executable,'-B',str(SKILL/'scripts/joins.py'),inputs,
+        def invoke(*args, dev=False):
+            tool = SKILL.parents[1]/'tools/replay.py' if dev else SKILL/'scripts/joins.py'
+            return subprocess.run([sys.executable,'-B',str(tool),inputs,
                                    '--out',str(self.out),'--snapshot',timeline,*args],
                                   capture_output=True).returncode
         self.assertEqual(invoke('--check'),3)
         original = (self.out/'joins.json').read_bytes()
-        self.assertEqual(invoke('--tuning',tuning),0)
+        self.assertNotEqual(invoke('--tuning',tuning),0)
+        self.assertFalse((self.out/'replay.json').exists())
+        self.assertEqual(invoke('--tuning',tuning,dev=True),0)
         self.assertEqual(json.loads((self.out/'replay.json').read_text())['settings']['level_jump_db'],12)
-        self.assertNotEqual(invoke('--check','--tuning',tuning),0)
+        self.assertNotEqual(invoke('--check','--tuning',tuning,dev=True),0)
         self.assertEqual(original,(self.out/'joins.json').read_bytes())
 
     def test_unknowns_and_track_state(self):

@@ -16,7 +16,7 @@ DEFAULTS = dict(margin_ms=100, quiet_db=-38, search_ms=1000, level_jump_db=10)
 
 def settings(overrides=None):
     if overrides is not None and not isinstance(overrides, dict):
-        raise ValueError('Expected a JSON object for tuning')
+        raise ValueError('Expected a JSON object for analysis settings')
     values = {**DEFAULTS, **(overrides or {})}
     bounds = dict(margin_ms=(0, 1000), quiet_db=(-90, 0), search_ms=(1, 5000), level_jump_db=(1, 90))
     for k, v in values.items():

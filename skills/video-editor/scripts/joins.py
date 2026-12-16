@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 
+import audit_log
 import boundaries
 import media
 import overview
@@ -315,8 +316,13 @@ def sync_checks(tracks):
         yield silent
 
 
-def audit(plan, out, sheets=False, tuning=None):
-    config = boundaries.settings(tuning)
+def audit(plan, out, sheets=False):
+    result = _analyze(plan, out, sheets, boundaries.settings())
+    audit_log.record(plan, result, out)
+    return result
+
+
+def _analyze(plan, out, sheets, config):
     out.mkdir(parents=True, exist_ok=True, mode=0o700)
     fps = Fraction(str(plan['fps']))
     sources = plan['sources']
@@ -420,29 +426,31 @@ def audit(plan, out, sheets=False, tuning=None):
                 sound=audio,unmeasured=unavailable,no_words=unknown)
 
 
+def load_plan(path, timeline=None):
+    plan = read_json(path)
+    if timeline:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'adapters'))
+        from chatcut_plan import snapshot
+        fresh = snapshot(plan['fps'], plan['sources'], read_json(timeline),
+                         beats=plan.get('beats',[]), roles=plan.get('roles'),
+                         review_ids=plan.get('review_ids',[]))
+        fresh['decisions'] = plan.get('decisions',{})
+        plan = fresh
+    return plan
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('plan', type=Path)
     parser.add_argument('--out',required=True,type=Path)
     parser.add_argument('--snapshot',type=Path,help='Full ChatCut timeline JSON for a fresh readback')
-    parser.add_argument('--tuning',type=Path,help='Local analysis overrides for this replay only')
     parser.add_argument('--sheets',action='store_true')
     parser.add_argument('--check',action='store_true',help='Also fail for pending sync, context or speech risks and unmeasured sound')
     args = parser.parse_args()
-    if args.tuning and args.check:
-        parser.error('Replay settings cannot certify a delivery')
-    plan = read_json(args.plan)
-    if args.snapshot:
-        import sys
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'adapters'))
-        from chatcut_plan import snapshot
-        fresh = snapshot(plan['fps'], plan['sources'], read_json(args.snapshot),
-                         beats=plan.get('beats',[]), roles=plan.get('roles'),
-                         review_ids=plan.get('review_ids',[]))
-        fresh['decisions'] = plan.get('decisions',{})
-        plan = fresh
-    result = audit(plan,args.out,args.sheets,read_json(args.tuning) if args.tuning else None)
-    write_json(args.out/('replay.json' if args.tuning else 'joins.json'),result)
+    plan = load_plan(args.plan,args.snapshot)
+    result = audit(plan,args.out,args.sheets)
+    write_json(args.out/'joins.json',result)
     print(json.dumps(result['summary']))
     if result['missing_steps']:
         raise SystemExit(2)
