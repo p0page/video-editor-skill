@@ -8,7 +8,7 @@ from unittest.mock import patch
 SKILL = Path(__file__).resolve().parents[1] / 'skills/video-editor'
 sys.path[:0] = [str(SKILL/'scripts'), str(SKILL/'adapters')]
 import captions
-import chatcut_captions
+import chatcut_transcripts
 import joins
 
 
@@ -95,8 +95,8 @@ class CaptionTest(unittest.TestCase):
         p.write_text(json.dumps(value))
         return p
 
-    def run_snapshot(self, name='timelines/tl.json'):
-        p = joins.load_plan(self.write('plan.json',self.plan),self.write(name,self.timeline))
+    def run_snapshot(self, name='timelines/tl.json', **kw):
+        p = joins.load_plan(self.write('plan.json',self.plan),self.write(name,self.timeline),**kw)
         with patch.dict('os.environ',{'VIDEO_EDITOR_AUDIT_HISTORY':'0'}):
             return joins.audit(p,self.root)
 
@@ -105,7 +105,7 @@ class CaptionTest(unittest.TestCase):
         self.assertEqual(baseline['captions']['cards'][0]['delta_us'],[0,0])
         self.assertEqual(baseline['sync'][0]['reasons'],['coverage'])
         self.plan['sources']['voice'].update(provider='other',rows=[word('hello',0,600000)])
-        with patch.object(chatcut_captions,'transcript',side_effect=AssertionError):
+        with patch.object(chatcut_transcripts,'transcript',side_effect=AssertionError):
             self.assertEqual(self.run_snapshot()['captions'],baseline['captions'])
             self.plan['sources']['voice']['rows'] = [word('hello',800000,1400000)]
             self.assertEqual(self.run_snapshot()['captions']['cards'][0]['delta_us'],[-800000]*2)
@@ -131,7 +131,61 @@ class CaptionTest(unittest.TestCase):
             self.run_snapshot('copy.json')
         self.plan['caption_snapshot']['timeline_id'] = 'tl'
         self.plan['sources']['voice']['rows'] = [word('Hello',0,600000)]
-        self.assertEqual(self.run_snapshot('copy.json')['captions']['cards'][0]['delta_us'],[0,0])
+        self.assertTrue(self.run_snapshot('copy.json')['captions']['gaps'])
+        self.plan['caption_snapshot'].update(revision='r1', complete=True)
+        self.assertTrue(self.run_snapshot('copy.json',caption_revision='r2')['captions']['gaps'])
+        self.assertEqual(self.run_snapshot('copy.json',caption_revision='r1')['captions']['cards'][0]['delta_us'],[0,0])
         del self.plan['caption_snapshot']
         self.timeline['captionSettings'].update(assetId='../outside',captionTracksPath='captions/../outside.json')
         self.assertEqual(self.run_snapshot()['captions']['summary']['gaps'],1)
+
+    def test_saved_cards_override_stale_and_empty_supplied_copies(self):
+        for cards in ([], [card('Hello',5000000,5600000)]):
+            self.plan['caption_snapshot'] = dict(timeline_id='tl',cards=cards,complete=True,revision='old')
+            actual = self.run_snapshot(only=['captions'])['captions']
+            self.assertEqual(actual['cards'][0]['delta_us'],[0,0])
+
+    def test_blade_preserves_caption_but_not_across_tracks_roles_rates_or_streams(self):
+        words = [word('他说',700000,1300000)]
+        first = clip(track='a',frames=30,role='dialogue',audio_index=1)
+        second = dict(first,frame=30,in_us=1000000,fade_in=1)
+        cards = [card('他说',700000,1300000)]
+        self.assertEqual(audit(cards,words,[first,second])['cards'][0]['delta_us'],[0,0])
+        for changed in (dict(track='b'),dict(role='ambient'),dict(rate=2),dict(audio_index=2),
+                        dict(frame=31),dict(in_us=1010000)):
+            r = audit(cards,words,[first,dict(second,**changed)])
+            self.assertEqual(r['cards'][0]['status'],'unmatched')
+        later = clip(frame=90,frames=60,track='a')
+        self.assertEqual(audit(cards,words,[first,second,later])['cards'][0]['status'],'ambiguous')
+
+    def test_selection_skips_unrequested_work(self):
+        with patch('boundaries.levels',side_effect=AssertionError), patch('joins.sound_checks',side_effect=AssertionError):
+            self.assertEqual(self.run_snapshot(only=['captions'])['captions']['summary']['matches'],{'word':1})
+            with patch.object(chatcut_transcripts,'saved',side_effect=AssertionError), \
+                 patch('chatcut_captions.saved',side_effect=AssertionError):
+                for choice in ('sync','picture','story'):
+                    result = self.run_snapshot(only=[choice])
+                    self.assertNotIn('captions',result)
+                    self.assertEqual(result['summary']['checks'],[choice])
+                    self.assertEqual(bool(result['sync']), choice=='sync')
+                    self.assertFalse(result['sound'])
+
+    def test_saved_speech_independent_of_caption_visibility(self):
+        self.timeline['audioItems'][0]['durationFrames'] = 12
+        self.plan['roles'] = {'mic':'dialogue'}
+        for enabled in (True,False):
+            self.timeline['captionSettings']['enabled'] = enabled
+            with patch('chatcut_captions.saved',side_effect=AssertionError):
+                r = self.run_snapshot(only=['speech'])
+            self.assertEqual(r['summary']['flags']['inside_word'],1)
+            self.assertFalse(r['sync'])
+        self.plan['sources']['voice']['rows'] = []
+        self.assertNotIn('inside_word',self.run_snapshot(only=['speech'])['summary']['flags'])
+
+    def test_partial_rows_are_not_proof_of_unique_match(self):
+        self.plan['sources']['voice'].update(rows=[word('Hello',3000000,3600000)],
+                                             transcript_ranges_us=[[3000000,4000000]])
+        r = self.run_snapshot(only=['captions'])
+        self.assertEqual(r['mapping_gaps'][0]['reason'],'partial_transcript')
+        self.assertEqual(r['captions']['cards'][0]['status'],'partial_transcript')
+        self.assertFalse(r['captions']['summary']['flags'])

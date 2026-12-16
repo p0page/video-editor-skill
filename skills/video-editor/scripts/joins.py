@@ -5,7 +5,6 @@ from collections import Counter
 from fractions import Fraction
 import hashlib
 import json
-import math
 from pathlib import Path
 
 import audit_log
@@ -14,46 +13,19 @@ import captions
 import media
 import overview
 import review
+from placements import continuous, dialogue, lanes, normalize, uncovered
 from survey import SECOND, key_for, read_json, write_json
 
 
-def normalize(items, fps):
-    result = []
-    for row in items:
-        c = dict(row)
-        for key in ('frame','frames','in_us','fade_in','fade_out'):
-            if type(c.get(key,0)) != int or c.get(key,0) < 0:
-                raise ValueError('Expected nonnegative integer '+key)
-        if c.get('role','unknown') not in ('unknown','dialogue','ambient'):
-            raise ValueError('Expected dialogue, ambient or unknown role')
-        rate = Fraction(str(c.get('rate',1)))
-        if rate <= 0 or fps <= 0 or c['frames'] == 0 or not c['source']:
-            raise ValueError('Expected positive constant rate, fps, length and source ID')
-        if not math.isfinite(c.get('gain_db',0)):
-            raise ValueError('Invalid gain')
-        c['step'] = rate * SECOND / fps
-        c['end_us'] = c['in_us'] + round(c['frames'] * c['step'])
-        c['end'] = c['frame'] + c['frames']
-        result.append(c)
-    return sorted(result, key=lambda x:x['frame'])
+CHECKS = ('picture', 'sync', 'speech', 'story', 'captions')
 
 
-def continuous(items, *, mapping_only=False):
-    # A blade edit with no discontinuity does not break an action or a word.
-    runs = []
-    for c in items:
-        prev = runs[-1] if runs else None
-        if (prev and prev['source'] == c['source'] and prev['end'] == c['frame']
-                and abs(prev['end_us']-c['in_us']) <= 1 and prev['step'] == c['step']
-                and (mapping_only or (
-                    not prev.get('fade_out') and not c.get('fade_in')
-                    and prev.get('gain_db',0) == c.get('gain_db',0)
-                    and prev.get('role') == c.get('role')))):
-            prev.update(end=c['end'],end_us=c['end_us'],fade_out=c.get('fade_out',0))
-            prev['frames'] += c['frames']
-        else:
-            runs.append(dict(c))
-    return runs
+def selected(checks):
+    if checks is None:
+        return set(CHECKS)
+    if not isinstance(checks, (list,tuple)) or not checks or set(checks) - set(CHECKS):
+        raise ValueError('Choose one or more checks from ' + ', '.join(CHECKS))
+    return set(checks)
 
 
 def story(beats, tracks):
@@ -199,10 +171,14 @@ def sound_checks(items, sources, cache, config):
         for incoming, key in [(True,'fade_in'),(False,'fade_out')]:
             e = data[source].edge(c,incoming,round(c.get(key,0)*c['step']))
             e.update(source=source,frame=c['frame'] if incoming else c['end'],role=c.get('role','unknown'))
+            if 'track' in c:
+                e['track'] = c['track']
             if e['rms_db'] is not None:
                 e['rms_db'] = round(e['rms_db']+c.get('gain_db',0),1)
             edges.append(e)
     for left,right in zip(edges[1::2],edges[2::2]):
+        if left.get('track') != right.get('track'):
+            continue
         spacing = right['frame']-left['frame']
         if spacing:
             right['spacing_frames'] = spacing
@@ -327,21 +303,42 @@ def _analyze(plan, out, sheets, config):
     out.mkdir(parents=True, exist_ok=True, mode=0o700)
     fps = Fraction(str(plan['fps']))
     sources = plan['sources']
-    tracks = {k:normalize(plan[k],fps) for k in ('picture','sound')}
-    if not (any(tracks.values()) or plan.get('snapshot',{}).get('gaps')
-            or (plan.get('snapshot') and plan.get('additional_sound') and plan.get('captions'))):
+    checks = selected(plan.get('checks'))
+    snapshot = plan.get('snapshot', {})
+    beats = plan.get('beats',[]) if 'story' in checks else []
+    check_cards = 'captions' in checks and bool(plan.get('captions'))
+    need_picture = bool(checks & {'picture','sync'} or beats)
+    need_audio = bool(checks & {'speech','sync'} or beats or check_cards)
+    tracks = dict(picture=normalize(plan['picture'],fps) if need_picture else [],
+                  sound=normalize(plan['sound'],fps) if need_audio else [])
+    extras = plan.get('additional_sound', [])
+    if not beats and not check_cards:
+        extras = [c for c in extras if 'speech' in checks and c.get('role') == 'dialogue']
+    extras = normalize(extras, fps)
+    if not snapshot and not (plan.get('picture') or plan.get('sound') or plan.get('additional_sound')):
         raise ValueError('Empty edit or no enabled audio/video placements')
-    for track in tracks.values():
-        for clip in track:
-            if clip['source'] not in sources:
-                raise ValueError('Unknown source '+clip['source'])
-            length = sources[clip['source']].get('duration_us')
-            if length is not None and (type(length) is not int or clip['end_us'] > length+1):
-                raise ValueError('Placement exceeds source duration: '+clip['source'])
-    picture = picture_checks(tracks['picture'])
-    runs = {kind:continuous(items, mapping_only=True) for kind,items in tracks.items()}
-    audio, unavailable, unknown, streams = sound_checks(continuous(tracks['sound']),sources,out,config)
-    missing = story(plan.get('beats',[]),runs)
+    if (snapshot and not any(tracks.values()) and not plan.get('additional_sound') and not snapshot.get('gaps')
+            and checks == set(CHECKS) and not plan.get('captions') and not plan.get('caption_gaps')):
+        raise ValueError('Empty edit or no enabled audio/video placements')
+    all_sound = tracks['sound'] + extras
+    for clip in tracks['picture'] + all_sound:
+        if clip['source'] not in sources:
+            raise ValueError('Unknown source '+clip['source'])
+        length = sources[clip['source']].get('duration_us')
+        if length is not None and (type(length) is not int or clip['end_us'] > length+1):
+            raise ValueError('Placement exceeds source duration: '+clip['source'])
+    picture = picture_checks(tracks['picture']) if 'picture' in checks else []
+    missing = []
+    if beats:
+        runs = dict(picture=continuous(tracks['picture'], mapping_only=True),
+                    sound=[c for lane in lanes(sorted(all_sound,key=lambda x:x['frame']))
+                           for c in continuous(lane,mapping_only=True)])
+        missing = story(beats, runs)
+    speech = dialogue(tracks['sound'],extras)
+    audio, unavailable, unknown, streams = [], {}, [], {}
+    if 'speech' in checks:
+        items = [c for lane in lanes(sorted(speech,key=lambda x:x['frame'])) for c in continuous(lane)]
+        audio, unavailable, unknown, streams = sound_checks(items,sources,out,config)
     risks = Counter(code for edge in audio for code in edge['risks'])
     priority = {'inside_word':5,'fade_on_word':4,'tight_word':3,'unknown_dialogue':3,'segment_overlap':3,
                 'active_edge':2,'level_jump':1}
@@ -359,10 +356,10 @@ def _analyze(plan, out, sheets, config):
     for row in picture:
         gap = 'omitted_us' in row
         if (row.get('review_context') or row['kind'] == 'repeat' or row.get('spacing_frames') or
-                (gap and crosses_exchange(row, plan.get('beats', [])))):
+                (gap and crosses_exchange(row, beats))):
             row['context_risk'] = True
             queue[row['frame']] = max(6, queue.get(row['frame'], 0))
-    sync = list(sync_checks(tracks))
+    sync = list(sync_checks(tracks)) if 'sync' in checks else []
     for row in sync:
         queue[row['frame']] = 12
     order = sorted(queue,key=lambda f:(-queue[f], f))
@@ -376,8 +373,7 @@ def _analyze(plan, out, sheets, config):
                                     start_us=max(0,at-2*SECOND),end_us=stop,reason='sync_'+lane))
     reviews = []
     fingerprints = {}
-    snapshot = plan.get('snapshot', {})
-    for source, meta in sources.items():
+    for source, meta in (sources.items() if order else ()):
         if meta.get('path'):
             try:
                 fingerprints[source] = key_for(media.source_identity(Path(meta['path']).resolve(strict=True)))
@@ -391,32 +387,54 @@ def _analyze(plan, out, sheets, config):
             require('omission' if 'omitted_us' in row else 'context',row,row['frame'])
     for row in sync:
         require('sync',row,row['frame'],row['end'])
-    if sheets:
+    if sheets and 'picture' in checks:
         make_sheets(picture,sources,out)
     for i,edge in enumerate(audio):
-        if set(edge['risks']) & {'inside_word','fade_on_word','tight_word','unknown_dialogue','segment_overlap','gap','overlap'}:
-            # Include the opposite side so replacing a neighbor invalidates approval.
-            pair = audio[i:i+2] if i%2 else audio[max(0,i-1):i+1]
-            kind = 'spacing' if set(edge['risks']) & {'gap','overlap'} else 'speech'
-            require(kind,[edge['side'],pair],edge['frame'])
+        pair = audio[i:i+2] if i%2 else audio[max(0,i-1):i+1]
+        pair = [x for x in pair if x.get('track') == edge.get('track')]
+        if set(edge['risks']) & {'gap','overlap'}:
+            # Spacing depends on placement and mix, not on the transcript wording.
+            fields = ('source','frame','source_us','side','track','spacing_frames')
+            require('spacing', [{k:e[k] for k in fields if k in e} for e in pair], edge['frame'])
+        if set(edge['risks']) & {'inside_word','fade_on_word','tight_word','unknown_dialogue','segment_overlap'}:
+            require('speech',[edge['side'],pair],edge['frame'])
     pending = [r for r in reviews if r['status'] in ('pending','needs_preview')]
-    gaps = list(snapshot.get('gaps', []))
-    for source in sorted({c['source'] for c in tracks['sound']}):
+    kinds = {row.get('id'):row.get('group') for row in snapshot.get('layers',[])}
+    gaps = [g for g in snapshot.get('gaps', []) if
+            (need_audio or kinds.get(g.get('item')) != 'audioItems') and
+            (need_picture or kinds.get(g.get('item')) != 'videoItems')]
+    gaps.extend(plan.get('transcript_gaps', []))
+    # Each check sees only its own sound inputs. Additional recordings never mask sync.
+    relevant = []
+    if 'speech' in checks:
+        relevant = list(speech)
+        if check_cards:
+            relevant.extend(c for c in extras if c.get('role') not in ('dialogue','ambient'))
+    elif check_cards:
+        relevant = [c for c in all_sound if c.get('role') != 'ambient']
+    partial = list(uncovered(relevant, sources))
+    gaps.extend(partial)
+    requested = {src for b in beats for k,src,_,_ in b['steps'] if k=='sound'}
+    if 'sync' in checks:
+        requested.update(c['source'] for c in tracks['sound'])
+    requested.update(c['source'] for c in relevant)
+    for source in sorted(requested.intersection(sources)):
         meta = sources[source]
         info = streams.get(source, {})
         if (info.get('count',meta.get('audio_streams',1)) > 1 and
                 (type(meta.get('playback_audio_index')) is not int or
                  meta['playback_audio_index'] != info.get('index',meta.get('audio_index')))):
-            spans = [[c['frame'],c['end']] for c in tracks['sound'] if c['source']==source]
+            spans = [[c['frame'],c['end']] for c in all_sound if c['source']==source]
             gaps.append(dict(source=source, reason='editor_audio_stream_unverified', intervals=spans))
-    summary = dict(scope='snapshot' if snapshot else 'draft',
-                   story='declared_steps' if plan.get('beats') else 'not_assessed',
+    summary = dict(checks=sorted(checks), scope='snapshot' if snapshot else 'draft',
+                   story='declared_steps' if beats else 'not_assessed',
                    mapping_gaps=len(gaps), reviewed_samples=sum(r['status']=='reviewed_sample' for r in reviews),
                    sync_risks=len(sync), picture_clips=len(tracks['picture']), omissions=sum('omitted_us' in p for p in picture),
                    audio_edges=len(audio), flags=dict(risks), unmeasured_sources=len(unavailable),
-                   no_words=len(unknown), beats=len(plan.get('beats',[])), missing_steps=len(missing),
+                   no_words=len(unknown), beats=len(beats), missing_steps=len(missing),
                    review_frames=len(order),pending=len(pending))
-    length = snapshot['duration'] if snapshot else max(c['end'] for lane in tracks.values() for c in lane)
+    length = snapshot['duration'] if snapshot else max(
+        c['frame']+c['frames'] for lane in ('picture','sound','additional_sound') for c in plan.get(lane,[]))
     radius = round(2*fps)
     previews = [dict(frame=f, from_frame=max(0,f-radius), to_frame=min(length,f+radius),
                      ids=[r['id'] for r in pending if r['frame']==f]) for f in order]
@@ -426,11 +444,10 @@ def _analyze(plan, out, sheets, config):
                 sync=sync,pending=pending,missing_steps=missing,review_frames=order,
                 native_windows=windows,picture=picture,
                 sound=audio,unmeasured=unavailable,no_words=unknown)
-    if plan.get('captions') or plan.get('caption_gaps'):
-        sound = tracks['sound'] + normalize(plan.get('additional_sound', []), fps)
+    if 'captions' in checks and (plan.get('captions') or plan.get('caption_gaps')):
         rows = {k:v.get('rows', []) for k,v in sources.items()}
-        rows.update(plan.get('caption_rows', {}))
-        report = captions.audit(plan.get('captions', []), sound, rows, fps, length,
+        report = captions.audit(plan.get('captions', []), all_sound, rows, fps, length,
+                                incomplete=partial,
                                 threshold_us=plan.get('caption_threshold_us', 500_000))
         report['gaps'] = plan.get('caption_gaps', [])
         report['summary']['gaps'] = len(report['gaps'])
@@ -439,22 +456,34 @@ def _analyze(plan, out, sheets, config):
     return result
 
 
-def load_plan(path, timeline=None):
+def load_plan(path, timeline=None, *, only=None, caption_revision=None):
     plan = read_json(path)
+    checks = selected(only if only is not None else plan.get('checks'))
     if timeline:
         import sys
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'adapters'))
         from chatcut_plan import snapshot
-        from chatcut_captions import attach
+        import chatcut_captions, chatcut_transcripts
         state = read_json(timeline)
         fresh = snapshot(plan['fps'], plan['sources'], state,
                          beats=plan.get('beats',[]), roles=plan.get('roles'),
                          review_ids=plan.get('review_ids',[]))
-        attach(fresh, state, timeline, plan.get('caption_snapshot'))
+        root = chatcut_transcripts.bundle(timeline, state)
+        if 'captions' in checks:
+            chatcut_captions.attach(fresh, state, root, plan.get('caption_snapshot'), caption_revision)
+        wanted = dialogue(fresh['sound'], fresh['additional_sound']) if 'speech' in checks else []
+        if fresh.get('captions'):
+            wanted = wanted + [c for c in fresh['sound'] + fresh['additional_sound']
+                               if c.get('role') != 'ambient']
+        if wanted:
+            chatcut_transcripts.attach(fresh, root, {c['source'] for c in wanted})
+        if read_json(timeline) != state:
+            raise ValueError('Timeline changed during readback. Refresh before review.')
         if 'caption_threshold_us' in plan:
             fresh['caption_threshold_us'] = plan['caption_threshold_us']
         fresh['decisions'] = plan.get('decisions',{})
         plan = fresh
+    plan['checks'] = sorted(checks)
     return plan
 
 
@@ -463,13 +492,24 @@ if __name__ == '__main__':
     parser.add_argument('plan', type=Path)
     parser.add_argument('--out',required=True,type=Path)
     parser.add_argument('--snapshot',type=Path,help='Full ChatCut timeline JSON for a fresh readback')
+    parser.add_argument('--only',nargs='+',choices=CHECKS,help='Run only these checks (default: full audit)')
+    parser.add_argument('--caption-revision',help='Current independent revision for detached caption pages')
     parser.add_argument('--sheets',action='store_true')
     parser.add_argument('--check',action='store_true',help='Also fail for pending sync, context or speech risks, unmeasured sound or caption mapping gaps')
     args = parser.parse_args()
-    plan = load_plan(args.plan,args.snapshot)
+    plan = load_plan(args.plan,args.snapshot,only=args.only,caption_revision=args.caption_revision)
     result = audit(plan,args.out,args.sheets)
     write_json(args.out/'joins.json',result)
-    print(json.dumps(result['summary']))
+    summary = result['summary'].copy()
+    # Avoid printing zeroes for tests the caller did not ask to run.
+    fields = dict(sync=['sync_risks'], picture=['picture_clips','omissions'],
+                  speech=['audio_edges','flags','no_words','unmeasured_sources'],
+                  story=['beats','story','missing_steps'])
+    for name, keys in fields.items():
+        if name not in summary['checks']:
+            for key in keys:
+                summary.pop(key)
+    print(json.dumps(summary))
     if result['missing_steps']:
         raise SystemExit(2)
     if args.check and (result['pending'] or result['mapping_gaps'] or result['unmeasured'] or

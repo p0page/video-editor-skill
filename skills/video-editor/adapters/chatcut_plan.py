@@ -19,6 +19,8 @@ def plan(fps, sources, visible, audible, beats=(), roles=None, review_ids=(), *,
     sound = []
     for item in audible:
         row = placement(item)
+        if item.get('trackId') is not None:
+            row['track'] = item['trackId']
         if relations is not None:
             row['item_id'] = item['id']
         if roles and item.get('id') in roles:
@@ -99,7 +101,7 @@ def snapshot(fps, sources, timeline, *, beats=(), roles=None, review_ids=()):
                 row['state'] = 'additional_audio'
                 if roles and item['id'] in roles:
                     mapped['role'] = roles[item['id']]
-                additional.append(mapped)
+                additional.append(dict(mapped, item_id=item['id'], track=item['trackId']))
                 continue
             if row.get('state') != 'unknown':
                 row['state'] = 'sound' if audio else 'picture'

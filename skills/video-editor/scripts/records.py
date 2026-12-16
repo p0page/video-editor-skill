@@ -9,10 +9,10 @@ import media
 import survey
 
 
-def describe(src):
+def describe(src, audio_index=None):
     path = Path(src).expanduser().resolve(strict=True)
     key = survey.key_for(media.source_identity(path))
-    duration, _, audio = media.probe(path)
+    duration, _, audio = media.probe(path, audio_index)
     return dict(source=str(path), key=key, duration_us=duration,
                 has_audio=audio is not None, pages=[],
                 audio_index=audio.get('index') if audio else None,
@@ -20,7 +20,8 @@ def describe(src):
 
 
 def record(src, key, note):
-    info = describe(src)
+    index = note.get('audio_index') if isinstance(note,dict) else None
+    info = describe(src, index)
     if info['key'] != key:
         raise ValueError('Source changed since viewing. Refresh and inspect again.')
     if not isinstance(note, dict) or 'pages' in note:
@@ -30,9 +31,12 @@ def record(src, key, note):
     return survey.source_notes(info, note)['saved']
 
 
-def lookup(src, find=None, summary=False):
-    info = describe(src)
-    info['notes'] = survey.source_notes(info)['notes']
+def lookup(src, find=None, summary=False, audio_index=None):
+    info = describe(src, audio_index)
+    saved = survey.source_notes(info)
+    info['notes'] = saved['notes']
+    if saved.get('unverified_audio'):
+        info['unverified_audio'] = saved['unverified_audio']
     del info['pages']
     if find:
         info['notes'] = [n for n in info['notes'] if find.casefold() in n['text'].casefold()]
@@ -50,6 +54,7 @@ def main():
     read.add_argument('paths', nargs='*')
     read.add_argument('--inventory', type=Path)
     read.add_argument('--find')
+    read.add_argument('--audio-index', type=int, help='Absolute original audio stream to recall')
     read.add_argument('--summary', action='store_true')
     note = sub.add_parser('note')
     note.add_argument('path')
@@ -60,13 +65,17 @@ def main():
         return 0
     paths = args.paths
     if args.inventory:
-        paths.extend(x if isinstance(x, str) else x['path'] for x in survey.read_json(args.inventory))
+        paths.extend(survey.read_json(args.inventory))
     if not paths:
         parser.error('Supply originals or --inventory')
     failed = False
-    for src in paths:
+    for entry in paths:
+        src = entry if isinstance(entry, str) else entry['path']
+        index = args.audio_index
+        if index is None and isinstance(entry, dict):
+            index = entry.get('playback_audio_index', entry.get('audio_index'))
         try:
-            row = lookup(src, args.find, args.summary)
+            row = lookup(src, args.find, args.summary, index)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             failed = True
             row = dict(source=src, error=str(exc))

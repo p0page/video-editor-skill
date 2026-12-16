@@ -93,8 +93,10 @@ class ReviewTest(unittest.TestCase):
         r = self.audit()
         self.assertEqual(r['mapping_gaps'][0]['intervals'],[[30,90]])
         self.sources['other']['playback_audio_index'] = 2
-        self.assertFalse(self.audit()['mapping_gaps'])
-        key = r['pending'][0]['id']
+        refreshed = self.audit()
+        self.assertFalse(refreshed['mapping_gaps'])
+        key = refreshed['pending'][0]['id']
+        self.assertNotEqual(r['pending'][0]['id'],key)
         receipt = dict(preview=dict(timeline_id='timeline',from_frame=0,ids=[key],media_ids=['m']),
                        frames_us=[800000,1200000],heard_us=[[0,1000001]])
         d = {key:dict(reason='verified',receipt=receipt)}
@@ -178,3 +180,33 @@ class ReviewTest(unittest.TestCase):
         self.assertLess(boundaries.levels(Path(silent['path']),self.out)[10][1],-70)
         with self.assertRaises(ValueError):
             prepare(9)
+
+    def test_independent_mic_checks_do_not_hide_sync_or_invent_spacing(self):
+        self.tl['audioItems'][0].update(assetId='v',sourceIn=500000)
+        self.tl['relations'] = [dict(kind='media-link',itemIds=['shot','sound'])]
+        self.sources['mix'].update(audio_index=1,playback_audio_index=2,audio_streams=2,
+            rows=[dict(text='dialogue',start_us=1800000,end_us=2200000,precision='word')])
+        p = chatcut_plan.snapshot(30,self.sources,self.tl,roles={'music':'dialogue'},
+            beats=[dict(name='narration',within=[0,60],steps=[
+                ['picture','v',0,300000],['sound','mix',1000000,1200000]])])
+        r = joins.audit(p,self.out)
+        self.assertFalse(r['missing_steps'])
+        self.assertEqual(r['sync'][0]['reasons'],['offset'])
+        self.assertEqual(r['summary']['flags'],{'inside_word':1})
+        self.assertEqual(r['mapping_gaps'][0]['source'],'mix')
+        sync = joins.audit(dict(p,checks=['sync']),self.out)
+        self.assertEqual(sync['sync'],r['sync'])
+        self.assertFalse(sync['mapping_gaps'])
+        self.assertFalse(sync['sound'])
+
+    def test_spacing_evidence_is_independent_of_speech(self):
+        self.tl['audioItems'].append(item('next','other','original',75))
+        before = self.audit()
+        self.sources['other']['rows'] = [dict(text='added',start_us=0,end_us=2500000,precision='word')]
+        after = self.audit()
+        def ids(r,kind):
+            return [x['id'] for x in r['pending'] if x['kind']==kind]
+        self.assertTrue(ids(before,'spacing'))
+        self.assertEqual(ids(before,'spacing'),ids(after,'spacing'))
+        self.assertNotEqual(ids(before,'speech'),ids(after,'speech'))
+        self.assertEqual(ids(before,'sync'),ids(after,'sync'))

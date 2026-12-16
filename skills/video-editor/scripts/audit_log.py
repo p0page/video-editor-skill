@@ -23,7 +23,8 @@ def digest(value):
 def version():
     base = Path(__file__).resolve().parent
     h = hashlib.sha256()
-    for name in ('joins.py', 'boundaries.py', 'review.py', 'media.py', '../adapters/chatcut_plan.py'):
+    for name in ('joins.py', 'boundaries.py', 'review.py', 'media.py', 'placements.py', 'captions.py',
+                 '../adapters/chatcut_plan.py', '../adapters/chatcut_transcripts.py', '../adapters/chatcut_captions.py'):
         h.update((base/name).read_bytes())
     return h.hexdigest()[:16]
 
@@ -52,7 +53,7 @@ def facts(plan, report):
             check['heard_us'] = [w for w in receipt.get('heard_us',[]) if isinstance(w,list)
                                  and len(w)==2 and all(type(v) is int for v in w) and 0 <= w[0] < w[1]]
         checks.append(check)
-    return dict(schema=1, algorithm=version(), fps=str(Fraction(str(plan['fps']))),
+    return dict(schema=1, algorithm=version(), selected=report['summary']['checks'], fps=str(Fraction(str(plan['fps']))),
                 settings=report['settings'], scope=report['summary']['scope'],
                 picture=[placement(c) for c in plan['picture']],
                 sound=[placement(c) for c in plan['sound']],

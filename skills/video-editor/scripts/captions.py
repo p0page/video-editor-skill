@@ -4,6 +4,8 @@ from fractions import Fraction
 import re
 import unicodedata
 
+from placements import caption_runs
+
 SECOND = 1_000_000
 
 
@@ -14,15 +16,13 @@ def key(text):
 def project(sound, transcripts, fps):
     """Map whole source words to each actual sound occurrence, never to picture."""
     runs, unavailable, spans = [], [], []
-    for clip in sound:
+    for clip in caption_runs(sound, fps):
         source = clip['source']
         origin = clip['in_us']
         base = clip['frame'] * SECOND / fps
-        rate = Fraction(str(clip.get('rate', 1)))
-        if rate <= 0 or clip['frames'] <= 0 or origin < 0:
-            raise ValueError('Expected forward constant-rate audio with a valid source range')
-        end = origin + clip['frames'] * rate * SECOND / fps
-        spans.append((round(base), round(base + (end-origin)/rate)))
+        rate = clip['step'] * fps / SECOND
+        end = clip['end_us']
+        spans.append((round(base), round(clip['end'] * SECOND / fps)))
         if clip.get('role') == 'ambient':
             continue
         rows = transcripts.get(source, [])
@@ -96,7 +96,7 @@ def groups(rows):
             group.append(row)
 
 
-def audit(cards, sound, transcripts, fps, duration, *, threshold_us=500_000):
+def audit(cards, sound, transcripts, fps, duration, *, threshold_us=500_000, incomplete=()):
     """All times in microseconds except fps, timeline duration and placement frames."""
     fps = Fraction(str(fps))
     if fps <= 0 or type(threshold_us) != int or threshold_us <= 0:
@@ -128,8 +128,11 @@ def audit(cards, sound, transcripts, fps, duration, *, threshold_us=500_000):
             previous_end = max(previous_end, b) if previous_end is not None else b
             if not any(x < b and a < y for x,y in spans):
                 flags.append('no_mapped_audio')
-            row.update(match(key(card['text']), runs))
             row['frame'] = max(0, round(a * fps / SECOND))
+            if any(g['frame']*SECOND < b*fps and g['end']*SECOND > a*fps for g in incomplete):
+                row['status'] = 'partial_transcript'
+            else:
+                row.update(match(key(card['text']), runs))
         check_order(rows)
         for row in rows:
             if row['status'] in ('word', 'segment'):

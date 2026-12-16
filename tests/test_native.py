@@ -113,3 +113,24 @@ class NativeTest(unittest.TestCase):
             items[1]['sourceIn']+=2000
             with self.assertRaises(ValueError):
                 audit()
+
+    def test_stream_bound_listening_and_legacy_notes(self):
+        src = self.root/'two-streams.mov'
+        src.write_bytes(b'fixture')
+        def probe(path,audio_index=None):
+            return 3000000,{},dict(index=audio_index or 1,stream_count=2)
+        with patch.object(media,'probe',side_effect=probe):
+            key = records.lookup(src)['key']
+            legacy = dict(text='old mic',heard_us=[[100,200]],frames_us=[])
+            survey.write_json(survey.ROOT/(key+'.json'),[legacy])
+            self.assertEqual(records.lookup(src)['unverified_audio'],1)
+            self.assertFalse(records.lookup(src)['notes'])
+            with self.assertRaises(ValueError):
+                records.record(src,key,legacy)
+            records.record(src,key,dict(text='visual',frames_us=[100]))
+            records.record(src,key,dict(text='second mic',audio_index=2,heard_us=[[100,200]]))
+            self.assertEqual([n['text'] for n in records.lookup(src)['notes']],['visual'])
+            self.assertEqual(records.lookup(src,summary=True,audio_index=2)['heard_intervals'],1)
+            self.assertEqual(records.lookup(src,summary=True,audio_index=1)['heard_intervals'],0)
+        with patch.object(media,'probe',return_value=(3000000,{},dict(index=1,stream_count=1))):
+            self.assertEqual(records.lookup(src)['notes'][0]['text'],'old mic')

@@ -29,7 +29,7 @@ In a new conversation, try `$video-editor` with a local clip and ask for a sugge
 
 The [native reader](skills/video-editor/references/native-audio.md) maps fixed proxy parts back to original time. It samples frames and short sound windows. A sparse pass does not guarantee continuous viewing. `records.py` reuses prior observations without requiring a scan. The editor always receives the originals.
 
-[Editorial defaults](skills/video-editor/references/taste.md) are private to the local account. Confirmed project and genre rules guide the edit. At delivery or a requested export the skill checks for useful feedback. Inferences stay inactive until confirmed. There is no watcher or comparison of manual edits.
+[Editorial defaults](skills/video-editor/references/taste.md) are private to the local account. Confirmed project and genre rules guide the edit. An optional preference checkpoint can capture direct feedback. Inferences stay inactive until confirmed. There is no watcher or comparison of manual edits.
 
 The [Desktop adapter](skills/video-editor/adapters/chatcut.md) rejects `manage_memory` calls and drops the separate `<memory>` index ChatCut may append to ordinary responses. For a client-wide block, append `"manage_memory"` to `disabled_tools` under the existing `[mcp_servers.chatcut_desktop]` in your Codex configuration. Preserve other entries and reconnect the client. This affects every Codex workflow using that server. It leaves ChatCut's own account settings unchanged. The adapter filters returned data, so the server may still generate an index internally.
 
@@ -45,7 +45,9 @@ python3 skills/video-editor/scripts/overview.py "$out/index.json"
 
 The [survey guide](skills/video-editor/references/survey.md) describes how to review sheets, record observations and resume. Source times are microseconds. A sample can miss a short action, so review the original frames for precise edits.
 
-## Cut review
+## Optional cut review
+
+Choose any subset with `--only picture sync speech story captions`, or skip the checker. The editing brief determines which evidence is useful. No review step is required for editing or export.
 
 [Join review](skills/video-editor/references/joins.md) compares retained shots with omitted footage, checks whether an action and its response survive the cut, and flags word boundaries, fades and abrupt level changes. The model identifies which moments belong together. The local checker uses source ranges, transcript timestamps and cached 20 ms audio levels. It suggests native windows for uncertain joins without a survey dependency. It checks proposed edits and complete ChatCut timeline snapshots, including unlinked sound and mix changes. A draft explanation is separate from sampled review of a rendered cut. A structural pass cannot establish editorial quality.
 

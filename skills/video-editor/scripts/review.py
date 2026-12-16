@@ -16,12 +16,21 @@ def context(plan, identities, frame, end):
     lo, hi = max(0, frame-radius), end+radius
     snapshot = plan.get('snapshot', {})
     layers = [c for c in snapshot.get('layers', []) if c['frame'] < hi and c['end'] > lo]
-    clips = [{k:v for k,v in c.items() if k != 'review_context'} for lane in ('picture','sound') for c in plan[lane]
+    # Saved layers already bind independent recordings and track IDs to the mix.
+    lanes = ('picture','sound') if snapshot else ('picture','sound','additional_sound')
+    ignored = {'review_context','track'} if snapshot else {'review_context'}
+    clips = [{k:v for k,v in c.items() if k not in ignored}
+             for lane in lanes for c in plan.get(lane,[])
              if c['frame'] < hi and c['frame'] + c['frames'] > lo]
     sources = sorted({c['source'] for c in layers+clips if c.get('source')})
-    return fingerprint([snapshot.get('timeline_id'), layers, clips,
-                        [[s, identities.get(s), plan['sources'].get(s,{}).get('audio_index')]
-                         for s in sources]])
+    media = []
+    for s in sources:
+        meta = plan['sources'].get(s,{})
+        row = [s, identities.get(s), meta.get('audio_index')]
+        if 'playback_audio_index' in meta:
+            row.append(meta['playback_audio_index'])
+        media.append(row)
+    return fingerprint([snapshot.get('timeline_id'), layers, clips, media])
 
 
 def sampled(receipt, target, timeline, fps):

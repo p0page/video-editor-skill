@@ -35,7 +35,7 @@ test('native evidence maps returned samples across a proxy seam and never invent
   const load = k => stored.get(k);
   const store = (k,v) => stored.set(k,v);
   const parts = [0,120000000].map((origin,i)=>({
-    input_origin_us:origin, input_duration_us:180000000,
+    input_origin_us:origin, input_duration_us:180000000, audio_index:2,
     read_start_us:i?0:119000000,read_end_us:i?1000000:120000000,
     media_id:String(i),path:'/part'+i
   }));
@@ -61,6 +61,7 @@ test('native evidence maps returned samples across a proxy seam and never invent
   assert.deepEqual(Array.from(seen.frames_us),[119250000,120250000]);
   assert.equal(seen.heard_us.length,0);
   const heard = await watch({...args,listen:true});
+  assert.equal(heard.audio_index,2);
   assert.deepEqual(structuredClone(heard.heard_us),[[119000000,120000000],[120000000,121000000]]);
   assert.equal((await watch({...args,listen:true})).heard_us.length,0);
   assert.equal(played,2);

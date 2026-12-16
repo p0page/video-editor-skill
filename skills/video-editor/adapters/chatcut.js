@@ -16,7 +16,7 @@
   const asset = first.asset;
   const track = asset.transcript ?? {};
   const result = {provider:"chatcut", source_id:assetId, state:track.state ?? "unknown",
-                  note:track.note, rows:[]};
+                  note:track.note, transcript_ranges_us:[[start_us,end_us]], rows:[]};
   const seen = new Set();
   async function consume(page,a,b) {
     if (page.asset.contentSha256 !== asset.contentSha256 ||

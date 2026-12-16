@@ -76,7 +76,12 @@
         if (hear && pair && scale > 0) {
           const a = Math.max(start_us, bound(start), bound(pair[1]/scale));
           const b = Math.min(end_us, bound(end), bound(pair[2]/scale));
-          if (a < b) evidence.heard_us.push([a,b]);
+          if (a < b) {
+            if (evidence.heard_us.length && evidence.audio_index !== p.audio_index)
+              throw new Error("Audio stream changed during viewing.");
+            evidence.audio_index = p.audio_index;
+            evidence.heard_us.push([a,b]);
+          }
         }
       }
       const args = {source_ref:meta.source_ref,start,end,fps,resolution,

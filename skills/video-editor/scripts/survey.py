@@ -155,7 +155,8 @@ def scan(src, dest):
         step = 250000 if length <= 5*SECOND else 500000 if length <= 15*SECOND else SECOND if length <= 60*SECOND else 3*SECOND
         parts = inputs(src, identity, length, v, a)
         info = dict(key=key,version=VERSION,source=str(src),duration_us=length,
-                    has_audio=bool(a),step_us=step,scanned_frames=0,pages=[],cuts_us=[],
+                    has_audio=bool(a),audio_index=a['index'] if a else None,
+                    audio_streams=a.get('stream_count',1) if a else 0,step_us=step,scanned_frames=0,pages=[],cuts_us=[],
                     motion=[],sound_events=[],seams_us=[],used_proxy=parts[0][0]!=src)
         with tempfile.TemporaryDirectory(dir=folder) as tmp:
             for file, origin, size, video, sound in parts:
@@ -231,10 +232,17 @@ def source_notes(info, note=None, folder=None):
     with (ROOT/(key+'.lock')).open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         notes = read_json(path) if path.exists() else []
+        if 'audio_streams' not in info and (any(n.get('heard_us') for n in notes)
+                or (isinstance(note,dict) and note.get('heard_us'))):
+            _, _, stream = media.probe(Path(info['source']))
+            info = dict(info, audio_index=stream['index'] if stream else None,
+                        audio_streams=stream.get('stream_count',1) if stream else 0)
+        index = info.get('audio_index')
+        multi = info.get('audio_streams',0) > 1
         if note is not None:
             if not isinstance(note,dict) or not isinstance(note.get('text'),str) or not note['text'].strip():
                 raise ValueError('Supply a concise text observation')
-            unknown = set(note)-{'text','pages','frames_us','heard_us','model'}
+            unknown = set(note)-{'text','pages','frames_us','heard_us','model','audio_index'}
             if unknown:
                 raise ValueError('Unexpected fields: '+str(unknown))
             note = dict(note)
@@ -256,18 +264,32 @@ def source_notes(info, note=None, folder=None):
             if not frames and not heard:
                 raise ValueError('No observed frames or audio')
             note['frames_us'] = sorted(set(frames))
+            if heard:
+                selected = note.get('audio_index', None if multi else index)
+                if type(selected) is not int or selected != index:
+                    raise ValueError('Supply the actual original audio_index for heard intervals')
+                note['audio_index'] = selected
+            else:
+                note.pop('audio_index',None)
             note['heard_us'] = heard
             if note not in notes:
                 notes.append(note)
                 write_json(path,notes)
+        saved_count = len(notes)
+        unverified = sum(1 for n in notes if multi and n.get('heard_us') and 'audio_index' not in n)
+        # Mixed notes can contain speech in the free text. Never relabel it as visual evidence.
+        notes = [n for n in notes if not n.get('heard_us')
+                 or n.get('audio_index', None if multi else index) == index]
         seen = {t for note in notes for t in note['frames_us']}
         pending = [i for i,p in enumerate(info['pages']) if not set(p['times_us']) <= seen]
         out = dict(source=info['source'],notes=notes,pending_pages=pending)
+        if unverified:
+            out['unverified_audio'] = unverified
         if folder is not None and note is None and pending:
             page = info['pages'][pending[0]]
             out['page'] = dict(file=str(folder/page['file']), times_us=page['times_us'])
         if note is not None:
-            out = dict(saved=len(notes),pending_pages=pending)
+            out = dict(saved=saved_count,pending_pages=pending)
         return out
 
 

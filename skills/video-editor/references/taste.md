@@ -8,7 +8,7 @@ Run from the skill directory. This private store lives outside the checkout at `
 
 ## Checkpoint
 
-At completion or successful export, run `python3 scripts/taste.py review` with the same filters and consider direct feedback in this conversation. Look for a repeatable editorial choice that would change a later edit. Compare with confirmed, rejected and pending entries. Skip duplicates, temporary constraints and guesses based only on silence, export, approval of one result or the model's own choices. Do not compare timeline snapshots or infer preferences from manual edits.
+When direct feedback warrants a checkpoint, use `python3 scripts/taste.py review` with the same filters. Completion and export alone do not trigger it. Look for a repeatable editorial choice that would change a later edit. Compare with confirmed, rejected and pending entries. Skip duplicates, temporary constraints and guesses based only on silence, export, approval of one result or the model's own choices. Do not compare timeline snapshots or infer preferences from manual edits.
 
 - No new evidence is a normal result. Make no write and do not interrupt delivery.
 - A plausible inference from feedback may be saved with `suggest` and a short reason. It stays out of editing until explicitly confirmed. Never turn a single example into a universal rule. Do not re-propose a rejected idea in different words.

@@ -1,6 +1,6 @@
 ---
 name: video-editor
-description: Edit or review local footage in ChatCut Desktop from Codex. Use for vlog rough cuts, interviews, selecting takes, adding footage or continuing an existing timeline using native sound and picture. Also manage private editing preferences.
+description: Edit or review local footage in ChatCut Desktop from Codex. Use for rough cuts, interviews, montages, dialogue, music edits, captions and revisions using native sound and picture. Also manage private editing preferences.
 ---
 
 # Video editor
@@ -17,16 +17,16 @@ Use the model's audiovisual context for selection, pacing, causality and intent.
 
 ## Watch and cut
 
-- Cover each new source, including quiet footage. Use sparse native views for orientation when useful. Choose the evidence, density and listening windows the edit needs within the host budget. Reuse relevant observations to navigate. A sample is evidence only at its timestamp. Do not run a contact sheet survey as a prerequisite.
-- Select and trim while the audiovisual context is present. Check unscripted interactions and pauses that may contain the cause of a reaction. Trace an unexplained gesture, response or change of state back through the original and neighboring takes. Follow through to its resolution. Preserve a continuous exchange when cutting inside it has little editorial benefit. Let the brief and preferences guide rhythm without fixed length or cut-count quotas.
-- Keep factual observations separate from this edit's choices. Build a compact plan with original asset IDs, source microseconds, integer timeline frames, actual playback rates and linked production sound. For selected exchanges identify the indispensable source intervals and their order.
+- Choose what to view or hear based on the brief. For broad selection include quiet footage. Use sparse native views for orientation when useful. Choose the evidence, density and listening windows the edit needs within the host budget. Reuse relevant observations to navigate. A sample is evidence only at its timestamp. Do not run a contact sheet survey as a prerequisite.
+- Select and trim while the audiovisual context is present. When an exchange matters, trace an unexplained reaction back to its setup and look through the resolution. Intentional ellipses, silent sequences and rhythm-driven cuts may need different evidence. Let the brief and preferences guide rhythm without fixed length or cut-count quotas.
+- Keep factual observations separate from this edit's choices. Use original asset IDs, source microseconds, integer timeline frames and actual playback rates for placements. Preserve intended links. Build a review plan only if useful.
 
 ## Review and deliver
 
-Follow [join review](references/joins.md) on the plan and actual placements. Audit the full timeline snapshot, including unlinked sound and mix layers. Use original and composed evidence to decide whether a mismatch or discontinuity is deliberate. Distinguish structural checks from actual sampled review. Scope revisions to changed sequences and neighbors. Check exact source or viewer frames where precision matters.
+All editorial checks are optional. Choose from the brief, medium, uncertainty and cost. A direct edit can skip all checks. No automatic check at import, edit, delivery or export. Honor explicit requests for a particular review or for none. No audit, preview receipt or passing status is required to edit or deliver.
 
-After creating or importing captions, changing placements under them, and before delivery or export, check [caption timing](references/joins.md#caption-timing) on the current timeline. Respect manual timing and verify suspected shifts against the mix.
+When useful, select one or more [local checks](references/joins.md) with `--only` (picture, sync, speech, story, captions). Direct viewing or listening is also an option. Scope to the question. Investigate a finding only when it matters to the task. Report actual coverage and relevant uncertainties without claiming unexamined material passed.
 
 Refresh targets before writes. Preserve manual edits, original links, captions and unrelated tracks. Keep receipts for undo. Reread state before retrying uncertain writes. Report unresolved timestamps, coverage limits and useful timeline positions. On interruption resume from live state, the source inventory and notes.
 
-At the end of an editorial pass or a requested export, run the [preference checkpoint](references/taste.md#checkpoint). Skip it for technical probes and intermediate previews. No separate background agent or project monitoring is required.
+If direct feedback suggests a reusable preference, consider the optional [preference checkpoint](references/taste.md#checkpoint). No separate background agent or project monitoring is required.
