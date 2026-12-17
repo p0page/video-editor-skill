@@ -81,10 +81,63 @@ class StorageTest(unittest.TestCase):
         self.age(a,31)
         self.assertEqual(storage.clean(stale=True)['files'],0)
         self.age(folder/'.project',31)
-        self.assertEqual(storage.clean(stale=True)['files'],2)
+        self.assertEqual(storage.clean(stale=True)['files'],0)
         self.assertTrue(a.exists())
         storage.clean(stale=True,apply=True)
+        self.assertTrue(a.exists())
+        storage.clean('busy',apply=True)
         self.assertFalse(a.exists())
+
+    def test_project_window_covers_all_proxies_and_scratch(self):
+        a,b,orphan = [self.proxy(c) for c in 'abc']
+        for p in (a,b):
+            self.age(p,90)
+        with storage.workspace('film') as folder:
+            storage.claim(folder,[a,b])
+            (folder/'index.json').touch()
+        cutoff = (folder/'.project').stat().st_mtime + 30*86400
+        with patch.object(storage.time,'time',return_value=cutoff), storage.pool_lock(self.root):
+            self.assertTrue(storage.inventory()['projects'][0]['active'])
+            self.assertEqual(storage.clean(stale=True)['files'],0)
+            storage.reserve_space(self.root,set())
+            self.assertTrue(all(p.exists() for p in (a,b,orphan)))
+            with patch.object(storage,'CACHE_LIMIT',10):
+                storage.reserve_space(self.root,set())
+            self.assertFalse(orphan.exists())
+            self.assertTrue(a.exists() and b.exists())
+        with patch.object(storage.time,'time',return_value=cutoff+1):
+            self.assertFalse(storage.inventory()['projects'][0]['active'])
+            storage.clean(stale=True,apply=True)
+            self.assertFalse((folder/'index.json').exists())
+            self.assertTrue(a.exists() and b.exists())
+            self.assertEqual(storage.references(folder),{a.name,b.name})
+
+    def test_reopen_prioritizes_whole_project_and_shared_files(self):
+        a,b,shared = [self.proxy(c) for c in 'abc']
+        self.age(shared,70)
+        self.age(a,60)
+        with storage.workspace('returning') as returning:
+            storage.claim(returning,[a,shared])
+        with storage.workspace('other') as other:
+            storage.claim(other,[b,shared])
+        self.age(returning/'.project',40)
+        self.age(other/'.project',3)
+        storage.clean(stale=True,apply=True)
+        with storage.workspace('returning'), patch.object(storage,'CACHE_LIMIT',10), storage.pool_lock(self.root):
+            storage.reserve_space(self.root,set())
+            self.assertTrue(a.exists() and shared.exists())
+            self.assertFalse(b.exists())
+
+    def test_expired_project_uses_normal_proxy_lru(self):
+        old,other = self.proxy('a'),self.proxy('b')
+        self.age(old,60)
+        with storage.workspace('old') as folder:
+            storage.claim(folder,[old])
+        self.age(folder/'.project',31)
+        with patch.object(storage,'CACHE_LIMIT',5), storage.pool_lock(self.root):
+            storage.reserve_space(self.root,set())
+        self.assertFalse(old.exists())
+        self.assertTrue(other.exists())
 
     def test_evict_only_unused_proxies_under_pressure(self):
         first,second,recent = [self.proxy(c) for c in 'abc']

@@ -16,7 +16,7 @@ ROOT = Path.home() / 'Library/Caches/video-editor'
 LEGACY = ROOT.with_name('chatcut-native-video')
 SUPPORT = Path.home() / 'Library/Application Support/video-editor'
 CACHE_DIR = LEGACY if LEGACY.is_dir() and (not ROOT.exists() or (LEGACY/'projects').is_dir()) else ROOT
-MAX_AGE = 30 * 86400
+PROJECT_WINDOW = 30 * 86400
 LEASE = 3600
 PROXY = re.compile(r'v2-[0-9a-f]{64}-[0-9]+\.mp4')
 OUTPUT = re.compile(
@@ -71,6 +71,12 @@ def projects():
             continue
 
 
+def recent_use(folder, now):
+    """Return the project's last use inside the shared retention window."""
+    used = (folder/'.project').stat().st_mtime
+    return used if now - used <= PROJECT_WINDOW else None
+
+
 @contextmanager
 def workspace(name, out=None):
     """Hold a shared lease during project jobs. Explicit output paths stay unmanaged."""
@@ -102,7 +108,7 @@ def workspace(name, out=None):
         # Opportunistic expiry, no background process. Never expire the active job.
         swept = folder.parent/'.swept'
         if not swept.is_symlink() and (not swept.exists() or time.time()-swept.stat().st_mtime > 86400):
-            clean(stale=True, apply=True, managed_only=True)
+            clean(stale=True, apply=True)
             swept.touch()
         yield folder
 
@@ -165,20 +171,36 @@ def reserve_space(root, protected, reserve=0):
         st = entry.stat()
         items.append((st.st_mtime, st.st_size, entry))
     total = sum(size for _, size, _ in items)
-    for touched, size, path in sorted(items):
+    def enough():
+        return total + reserve <= CACHE_LIMIT and shutil.disk_usage(root).free >= MIN_FREE + reserve
+
+    if enough():
+        return
+    # Read memberships only under pressure. A shared part inherits its newest active owner.
+    activity = {}
+    if root == CACHE_DIR.resolve():
+        for _, folder in projects():
+            used = recent_use(folder, now)
+            if used is not None:
+                for name in references(folder):
+                    activity[name] = max(activity.get(name, 0), used)
+    def priority(item):
+        touched, _, path = item
+        return activity.get(path.name, 0), touched
+
+    for touched, size, path in sorted(items, key=priority):
         if path in protected or now - touched < LEASE:
             continue
-        if (now - touched <= MAX_AGE and total + reserve <= CACHE_LIMIT
-                and shutil.disk_usage(root).free >= MIN_FREE + reserve):
-            break
         path.unlink(missing_ok=True)
         total -= size
-    if reserve and (total + reserve > CACHE_LIMIT or
-                    shutil.disk_usage(root).free < MIN_FREE + reserve):
+        if enough():
+            return
+    if reserve:
         raise ValueError("Insufficient cache space. Free disk space or retry after active reads finish.")
 
 
 def inventory():
+    now = time.time()
     report = dict(projects=[], proxy_pools=[], retained={})
     for root in (ROOT, LEGACY):
         proxies = pool(root)
@@ -188,14 +210,14 @@ def inventory():
     proxies = pool(CACHE_DIR)
     for name, folder in projects():
         report['projects'].append(dict(project=name, path=str(folder), bytes=size(files(folder)),
-            last_used=int((folder/'.project').stat().st_mtime),
+            last_used=int((folder/'.project').stat().st_mtime), active=recent_use(folder, now) is not None,
             proxy_bytes=size(proxies[n] for n in references(folder) & proxies.keys())))
     for key in ('preferences','observations','audit-history'):
         report['retained'][key] = size(files(SUPPORT/key))
     return report
 
 
-def clean(name=None, *, stale=False, proxies=False, apply=False, managed_only=False):
+def clean(name=None, *, stale=False, proxies=False, apply=False):
     """Never use paths from project data for deletion. No recursive directory removal."""
     now = time.time()
     report = dict(apply=apply, files=0, bytes=0, busy=[], shared=0, leased=0)
@@ -213,7 +235,7 @@ def clean(name=None, *, stale=False, proxies=False, apply=False, managed_only=Fa
         for key, folder in projects():
             marker = folder/'.project'
             refs = references(folder) & live.keys()
-            if (not stale and key != name) or (stale and now-marker.stat().st_mtime <= MAX_AGE):
+            if (not stale and key != name) or (stale and recent_use(folder, now) is not None):
                 keep.update(refs)
                 continue
             with marker.open() as lease:
@@ -223,10 +245,11 @@ def clean(name=None, *, stale=False, proxies=False, apply=False, managed_only=Fa
                     report['busy'].append(key)
                     keep.update(refs)
                     continue
-                if stale and now-marker.stat().st_mtime <= MAX_AGE:
+                if stale and recent_use(folder, now) is not None:
                     keep.update(refs)
                     continue
-                candidates.update(refs)
+                if not stale:
+                    candidates.update(refs)
                 # Do not walk arbitrary directories or follow anything in a project manifest.
                 for p in list(children(folder)):
                     if OUTPUT.fullmatch(p.name):
@@ -237,28 +260,29 @@ def clean(name=None, *, stale=False, proxies=False, apply=False, managed_only=Fa
                                 remove(part)
                         if apply and not any(p.iterdir()):
                             p.rmdir()
-                if any(now-live[n].stat().st_mtime < LEASE for n in refs):
+                # Retain ownership after scratch expiry for reactivation and explicit cleanup.
+                if (stale and refs) or any(now-live[n].stat().st_mtime < LEASE for n in refs):
                     continue
                 remove(folder/'.proxies')
                 if apply and list(folder.iterdir()) == [marker]:
                     marker.unlink()
                     folder.rmdir()
         report['shared'] = len(candidates & keep)
-        return (live.keys() if stale and not managed_only else candidates) - keep
+        return candidates - keep
 
     for root in (ROOT, LEGACY):
         if not root.is_dir() or root.is_symlink() or (root/'projects').is_symlink():
             continue
-        if root != CACHE_DIR and (managed_only or (not proxies and not stale)):
+        if root != CACHE_DIR and not proxies:
             continue
         with pool_lock(root) if apply else nullcontext():
             live = pool(root)
-            selected = live.keys() if proxies or root != CACHE_DIR else clear_projects(live)
+            selected = live.keys() if proxies else clear_projects(live)
             for key in selected:
                 age = now-live[key].stat().st_mtime
                 if age < LEASE:
                     report['leased'] += 1
-                elif not stale or age > MAX_AGE:
+                else:
                     remove(live[key])
     return report
 
