@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import sys
+import tempfile
 import time
 
 ROOT = Path.home() / 'Library/Caches/video-editor'
@@ -232,25 +233,31 @@ def clean(name=None, *, stale=False, proxies=False, apply=False):
         report['bytes'] += length
 
     def clear_projects(live):
-        candidates, keep = set(), set()
-        for key, folder in projects():
+        candidates = set()
+        folders = dict(projects())
+        if not stale:
+            target = folders.pop(name, None)
+            if target is None:
+                return candidates
+            # Release shared claims even when the file itself is still leased.
+            keep = {n for folder in folders.values() for n in references(folder)}
+            folders = {name: target}
+        for key, folder in folders.items():
             marker = folder/'.project'
-            refs = references(folder) & live.keys()
-            if (not stale and key != name) or (stale and now-marker.stat().st_mtime <= SCRATCH_TTL):
-                keep.update(refs)
+            if stale and now-marker.stat().st_mtime <= SCRATCH_TTL:
                 continue
             with marker.open() as lease:
                 try:
                     fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
                     report['busy'].append(key)
-                    keep.update(refs)
                     continue
                 if stale and now-marker.stat().st_mtime <= SCRATCH_TTL:
-                    keep.update(refs)
                     continue
+                refs = references(folder) & live.keys()
                 if not stale:
-                    candidates.update(refs)
+                    report['shared'] = len(refs & keep)
+                    candidates = refs - keep
                 # Do not walk arbitrary directories or follow anything in a project manifest.
                 for p in list(children(folder)):
                     if OUTPUT.fullmatch(p.name):
@@ -262,14 +269,21 @@ def clean(name=None, *, stale=False, proxies=False, apply=False):
                         if apply and not any(p.iterdir()):
                             p.rmdir()
                 # Retain ownership after scratch expiry for reactivation and explicit cleanup.
-                if (stale and refs) or any(now-live[n].stat().st_mtime < LEASE for n in refs):
+                if stale and refs:
+                    continue
+                pending = {n for n in candidates if now-live[n].stat().st_mtime < LEASE}
+                if pending:
+                    if apply and pending != refs:
+                        with tempfile.TemporaryDirectory(dir=folder) as tmp:
+                            manifest = Path(tmp)/'.proxies'
+                            manifest.write_text(''.join(n+'\n' for n in sorted(pending)))
+                            os.replace(manifest,folder/'.proxies')
                     continue
                 remove(folder/'.proxies')
                 if apply and list(folder.iterdir()) == [marker]:
                     marker.unlink()
                     folder.rmdir()
-        report['shared'] = len(candidates & keep)
-        return candidates - keep
+        return candidates
 
     for root in (ROOT, LEGACY):
         if not root.is_dir() or root.is_symlink() or (root/'projects').is_symlink():

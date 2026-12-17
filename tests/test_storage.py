@@ -66,6 +66,32 @@ class StorageTest(unittest.TestCase):
         self.assertFalse(b.exists() or second.exists())
         self.assertTrue(other.exists())
 
+    def test_cleanup_releases_shared_claims_during_read_grace_period(self):
+        shared, private = self.proxy('a'), self.proxy('b')
+        os.utime(shared,None)
+        os.utime(private,None)
+        with storage.workspace('first') as first:
+            storage.claim(first,[shared])
+        with storage.workspace('second') as second:
+            storage.claim(second,[shared,private])
+        with storage.workspace('last') as last:
+            storage.claim(last,[shared])
+        storage.clean('first',apply=True)
+        self.assertFalse(first.exists())
+        preview = storage.clean('second')
+        self.assertEqual((preview['shared'],preview['leased']),(1,1))
+        self.assertEqual(storage.references(second),{shared.name,private.name})
+        storage.clean('second',apply=True)
+        self.assertEqual(storage.references(second),{private.name})
+        self.assertTrue(shared.exists() and private.exists())
+        self.age(shared)
+        self.age(private)
+        storage.clean('last',apply=True)
+        self.assertFalse(shared.exists() or last.exists())
+        self.assertTrue(private.exists())
+        storage.clean('second',apply=True)
+        self.assertFalse(private.exists() or second.exists())
+
     def test_lease_active_and_cache_age(self):
         a,b = self.proxy('a'),self.proxy('b')
         os.utime(a,None)
@@ -155,6 +181,19 @@ class StorageTest(unittest.TestCase):
             storage.reserve_space(self.root,set())
         self.assertFalse(a.exists())
         self.assertTrue(b.exists())
+
+    def test_disk_reserve_triggers_eviction_below_pool_limit(self):
+        recent_project,other = self.proxy('a'),self.proxy('b')
+        self.age(recent_project,10)
+        with storage.workspace('film') as folder:
+            storage.claim(folder,[recent_project])
+        def disk_usage(root):
+            from types import SimpleNamespace
+            return SimpleNamespace(free=storage.MIN_FREE + (0 if other.exists() else 5))
+        with patch.object(storage.shutil,'disk_usage',disk_usage), storage.pool_lock(self.root):
+            storage.reserve_space(self.root,set(),1)
+        self.assertTrue(recent_project.exists())
+        self.assertFalse(other.exists())
 
     def test_evict_only_unused_proxies_under_pressure(self):
         first,second,recent = [self.proxy(c) for c in 'abc']
