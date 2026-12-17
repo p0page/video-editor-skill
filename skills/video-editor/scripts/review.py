@@ -30,7 +30,7 @@ def context(plan, identities, frame, end):
         if 'playback_audio_index' in meta:
             row.append(meta['playback_audio_index'])
         media.append(row)
-    return fingerprint([snapshot.get('timeline_id'), layers, clips, media])
+    return fingerprint([snapshot.get('backend'), snapshot.get('work_id'), snapshot.get('timeline_id'), layers, clips, media])
 
 
 def sampled(receipt, target, timeline, fps):

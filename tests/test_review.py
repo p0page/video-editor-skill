@@ -54,7 +54,7 @@ class ReviewTest(unittest.TestCase):
         self.tl['audioItems'] = []
         r = self.audit()
         self.assertEqual(r['sync'][0]['reasons'],['coverage'])
-        self.assertEqual(r['summary']['story'],'not_assessed')
+        self.assertEqual(r['summary']['sequence'],'not_assessed')
         self.assertEqual(r['native_windows'][0]['reason'],'sync_picture')
         self.assertEqual(r['preview_windows'][0]['ids'],[r['pending'][0]['id']])
         p = chatcut_plan.plan(30,self.sources,self.tl['videoItems'],[])

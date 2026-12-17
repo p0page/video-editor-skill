@@ -110,12 +110,16 @@ class InstallTest(unittest.TestCase):
         cli.write_text('#!/bin/sh\necho \'{"enabled":true,"transport":{"secret":"hide-me"}}\'\n')
         cli.chmod(0o700)
         self.env['PATH'] = str(self.home)+os.pathsep+self.env['PATH']
-        raw = self.run_tool('--json',script='doctor.py')
+        raw = self.run_tool('--json','--backend','chatcut',script='doctor.py')
         self.assertNotIn('hide-me',raw)
         checks = {r['check']:r['status'] for r in json.loads(raw)}
         self.assertEqual(checks['Proxy'],'pass')
         self.assertEqual(checks['Live verification'],'manual')
         self.assertEqual(checks['MCP configuration'],'pass')
         cli.write_text('#!/bin/sh\necho \'{"enabled":true,"disabled_tools":["edit_item"]}\'\n')
-        raw = self.run_tool('--json',script='doctor.py',ok=False)
+        raw = self.run_tool('--json','--backend','chatcut',script='doctor.py',ok=False)
         self.assertIn('edit_item',raw)
+        for backend in ('local','fcp'):
+            raw = self.run_tool('--json','--backend',backend,script='doctor.py')
+            self.assertNotIn('MCP configuration',raw)
+            self.assertEqual('SpliceKit MCP' in raw, backend=='fcp')

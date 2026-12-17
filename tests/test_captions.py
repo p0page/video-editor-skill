@@ -163,7 +163,7 @@ class CaptionTest(unittest.TestCase):
             self.assertEqual(self.run_snapshot(only=['captions'])['captions']['summary']['matches'],{'word':1})
             with patch.object(chatcut_transcripts,'saved',side_effect=AssertionError), \
                  patch('chatcut_captions.saved',side_effect=AssertionError):
-                for choice in ('sync','picture','story'):
+                for choice in ('sync','picture','sequence'):
                     result = self.run_snapshot(only=[choice])
                     self.assertNotIn('captions',result)
                     self.assertEqual(result['summary']['checks'],[choice])

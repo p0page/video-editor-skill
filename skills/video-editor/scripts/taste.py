@@ -140,19 +140,13 @@ if __name__ == '__main__':
     for name in ('read','review'):
         p = sub.add_parser(name)
         p.add_argument('--project')
-        p.add_argument('--genre', help=argparse.SUPPRESS)
         p.add_argument('--type', dest='kind', type=canonical_type, choices=TYPES,
                        help='Read one type. Techniques are opt-in for editing.')
-        p.add_argument('--topic', help=argparse.SUPPRESS)
     for name in ('add','suggest','confirm','reject','forget','correct'):
         p = sub.add_parser(name)
         if name not in ('add','suggest'):
             p.add_argument('uid')
     args = vars(parser.parse_args())
-    legacy_filters = (args.pop('genre', None), args.pop('topic', None))
-    if any(value is not None for value in legacy_filters):
-        print('taste: --genre and --topic no longer filter results. Use tags and text to judge relevance.',
-              file=sys.stderr)
     try:
         if args['action'] in ('add','suggest','correct'):
             args['entry'] = json.load(sys.stdin)

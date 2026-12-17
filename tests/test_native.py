@@ -1,5 +1,6 @@
 from pathlib import Path
 import sys
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -26,6 +27,13 @@ class NativeTest(unittest.TestCase):
             stub = patch.object(module, 'ROOT', self.root/name)
             stub.start()
             self.addCleanup(stub.stop)
+
+    def test_independent_media_tools_before_bundled_fallback(self):
+        with patch.dict('os.environ',PATH=str(self.root)):
+            for name in ('ffmpeg','ffprobe'):
+                tool = self.root/name
+                tool.touch(mode=0o700)
+                self.assertEqual(media.media_tool(name),str(tool))
 
     def test_no_scan_and_shared_notes(self):
         source = self.root/'clip.mov'
@@ -92,6 +100,13 @@ class NativeTest(unittest.TestCase):
         for tags in (None, 'vlog', [0], ['  ']):
             with self.assertRaises(ValueError):
                 taste.run('add',entry=dict(base,tags=tags))
+
+    def test_no_old_cli_switches(self):
+        for cmd,flag in [('read','--genre'),('review','--topic')]:
+            result = subprocess.run([sys.executable,'-B',str(S/'scripts/taste.py'),cmd,flag,'old'],
+                                    capture_output=True,text=True)
+            self.assertEqual(result.returncode,2)
+            self.assertIn('unrecognized arguments',result.stderr)
 
     def test_legacy_labels_migrate_without_changing_status_or_project(self):
         old = dict(id='legacy',genre='VLOG',topic='workflow',text='rule',

@@ -1,6 +1,6 @@
 # ChatCut Desktop adapter
 
-[Load the host helpers](../references/host.md) once before the first call. Use this wrapper for every Desktop operation, including read-only discovery. It blocks account memory and filters the separate memory index.
+[Load the host helpers](../references/host.md) with `useChatCut = true` before the first call. Use this wrapper for every Desktop operation, including read-only discovery. It blocks account memory and filters the separate memory index.
 
 ```javascript
 const desktop = eval(load("video-editor/desktop"));

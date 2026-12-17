@@ -108,6 +108,33 @@ def snapshot(fps, sources, timeline, *, beats=(), roles=None, review_ids=()):
             (sound if audio else visible).append(item)
     result = plan(fps, inventory, visible, sound, beats, roles, review_ids, relations=relations)
     result['additional_sound'] = additional
-    result['snapshot'] = dict(timeline_id=timeline['id'], duration=timeline['durationFrames'],
+    result['snapshot'] = dict(backend='chatcut', timeline_id=timeline['id'], duration=timeline['durationFrames'],
                               tracks=list(tracks.values()), layers=layers, gaps=gaps)
     return result
+
+
+def readback(timeline, plan, checks, caption_revision):
+    from survey import read_json
+    import chatcut_captions, chatcut_transcripts
+    from placements import dialogue
+    state = read_json(timeline)
+    fresh = snapshot(plan['fps'], plan['sources'], state,
+                     beats=plan.get('beats',[]), roles=plan.get('roles'),
+                     review_ids=plan.get('review_ids',[]))
+    connected = set(plan.get('connected_ids', []))
+    if connected - {c['item_id'] for c in fresh['picture']}:
+        raise ValueError('Refresh connected_ids from the current picture items')
+    for c in fresh['picture']:
+        if c['item_id'] in connected:
+            c['connected'] = True
+            c['track'] = c['item_id']
+    root = chatcut_transcripts.bundle(timeline, state)
+    if 'captions' in checks:
+        chatcut_captions.attach(fresh, state, root, plan.get('caption_snapshot'), caption_revision)
+    wanted = dialogue(fresh['sound'], fresh['additional_sound']) if 'speech' in checks else []
+    if fresh.get('captions'):
+        wanted = wanted + [c for c in fresh['sound'] + fresh['additional_sound']
+                           if c.get('role') != 'ambient']
+    if wanted:
+        chatcut_transcripts.attach(fresh, root, {c['source'] for c in wanted})
+    return fresh

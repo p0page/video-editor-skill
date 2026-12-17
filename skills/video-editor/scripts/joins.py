@@ -17,7 +17,7 @@ from placements import continuous, dialogue, lanes, normalize, uncovered
 from survey import SECOND, key_for, read_json, write_json
 
 
-CHECKS = ('picture', 'sync', 'speech', 'story', 'captions')
+CHECKS = ('picture', 'sync', 'speech', 'sequence', 'captions')
 
 
 def selected(checks):
@@ -28,7 +28,7 @@ def selected(checks):
     return set(checks)
 
 
-def story(beats, tracks):
+def sequence(beats, tracks):
     """Find the actual timeline occurrences, in order, within the intended scene."""
     missing = []
     for beat in beats:
@@ -243,9 +243,26 @@ def sync_checks(tracks):
     def evidence(c):
         return [c['source'], c['frame'], c['frames'], c['in_us'], str(c['step'])]
 
+    # Split audio may extend under another shot. Only its own overlap is comparable.
+    split = {c['item_id']: c for c in tracks['sound'] if c.get('split')}
+    for v in tracks['picture']:
+        if v.get('split'):
+            a = split.get(v['item_id'])
+            if a is None or min(v['end'], a['end']) <= max(v['frame'], a['frame']):
+                yield dict(frame=v['frame'], end=v['end'], reasons=['coverage'],
+                           picture=[evidence(v)], sound=[evidence(a)] if a else [])
+                continue
+            left, right = max(v['frame'],a['frame']), min(v['end'],a['end'])
+            def overlap(c):
+                return dict(c, split=False, frame=left, end=right, frames=right-left,
+                            in_us=c['in_us']+round((left-c['frame'])*c['step']))
+            yield from sync_checks(dict(picture=[overlap(v)], sound=[overlap(a)]))
+
     events = {}
     for lane, clips in tracks.items():
         for i, c in enumerate(clips):
+            if c.get('connected') or c.get('split') or c.get('sync_expected') is False:
+                continue
             events.setdefault(c['frame'], []).append((lane, i, c))
             events.setdefault(c['end'], []).append((lane, i, None))
     active = {k:{} for k in tracks}
@@ -305,7 +322,7 @@ def _analyze(plan, out, sheets, config):
     sources = plan['sources']
     checks = selected(plan.get('checks'))
     snapshot = plan.get('snapshot', {})
-    beats = plan.get('beats',[]) if 'story' in checks else []
+    beats = plan.get('beats',[]) if 'sequence' in checks else []
     check_cards = 'captions' in checks and bool(plan.get('captions'))
     need_picture = bool(checks & {'picture','sync'} or beats)
     need_audio = bool(checks & {'speech','sync'} or beats or check_cards)
@@ -327,13 +344,15 @@ def _analyze(plan, out, sheets, config):
         length = sources[clip['source']].get('duration_us')
         if length is not None and (type(length) is not int or clip['end_us'] > length+1):
             raise ValueError('Placement exceeds source duration: '+clip['source'])
-    picture = picture_checks(tracks['picture']) if 'picture' in checks else []
+    main = [c for c in tracks['picture'] if not c.get('connected')]
+    picture = picture_checks(main) if 'picture' in checks else []
     missing = []
     if beats:
-        runs = dict(picture=continuous(tracks['picture'], mapping_only=True),
+        runs = dict(picture=[c for lane in lanes(tracks['picture'])
+                             for c in continuous(lane, mapping_only=True)],
                     sound=[c for lane in lanes(sorted(all_sound,key=lambda x:x['frame']))
                            for c in continuous(lane,mapping_only=True)])
-        missing = story(beats, runs)
+        missing = sequence(beats, runs)
     speech = dialogue(tracks['sound'],extras)
     audio, unavailable, unknown, streams = [], {}, [], {}
     if 'speech' in checks:
@@ -399,10 +418,10 @@ def _analyze(plan, out, sheets, config):
         if set(edge['risks']) & {'inside_word','fade_on_word','tight_word','unknown_dialogue','segment_overlap'}:
             require('speech',[edge['side'],pair],edge['frame'])
     pending = [r for r in reviews if r['status'] in ('pending','needs_preview')]
-    kinds = {row.get('id'):row.get('group') for row in snapshot.get('layers',[])}
+    kinds = {row.get('id'):row.get('kind') for row in snapshot.get('layers',[])}
     gaps = [g for g in snapshot.get('gaps', []) if
-            (need_audio or kinds.get(g.get('item')) != 'audioItems') and
-            (need_picture or kinds.get(g.get('item')) != 'videoItems')]
+            (need_audio or g.get('kind', kinds.get(g.get('item'))) != 'sound') and
+            (need_picture or g.get('kind', kinds.get(g.get('item'))) != 'picture')]
     gaps.extend(plan.get('transcript_gaps', []))
     # Each check sees only its own sound inputs. Additional recordings never mask sync.
     relevant = []
@@ -427,9 +446,10 @@ def _analyze(plan, out, sheets, config):
             spans = [[c['frame'],c['end']] for c in all_sound if c['source']==source]
             gaps.append(dict(source=source, reason='editor_audio_stream_unverified', intervals=spans))
     summary = dict(checks=sorted(checks), scope='snapshot' if snapshot else 'draft',
-                   story='declared_steps' if beats else 'not_assessed',
+                   sequence='declared_steps' if beats else 'not_assessed',
                    mapping_gaps=len(gaps), reviewed_samples=sum(r['status']=='reviewed_sample' for r in reviews),
-                   sync_risks=len(sync), picture_clips=len(tracks['picture']), omissions=sum('omitted_us' in p for p in picture),
+                   sync_risks=len(sync), picture_clips=len(main), connected_clips=len(tracks['picture'])-len(main),
+                   omissions=sum('omitted_us' in p for p in picture),
                    audio_edges=len(audio), flags=dict(risks), unmeasured_sources=len(unavailable),
                    no_words=len(unknown), beats=len(beats), missing_steps=len(missing),
                    review_frames=len(order),pending=len(pending))
@@ -444,6 +464,11 @@ def _analyze(plan, out, sheets, config):
                 sync=sync,pending=pending,missing_steps=missing,review_frames=order,
                 native_windows=windows,picture=picture,
                 sound=audio,unmeasured=unavailable,no_words=unknown)
+    if 'sync' in checks:
+        summary['sync_candidates'] = sum(c.get('sync_expected',True) for c in main)
+    if snapshot:
+        result['timeline'] = {k:v for k,v in snapshot.items() if k not in ('layers','tracks','gaps')}
+        result['timeline']['fps'] = str(fps)
     if 'captions' in checks and (plan.get('captions') or plan.get('caption_gaps')):
         rows = {k:v.get('rows', []) for k,v in sources.items()}
         report = captions.audit(plan.get('captions', []), all_sound, rows, fps, length,
@@ -462,23 +487,8 @@ def load_plan(path, timeline=None, *, only=None, caption_revision=None):
     if timeline:
         import sys
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'adapters'))
-        from chatcut_plan import snapshot
-        import chatcut_captions, chatcut_transcripts
-        state = read_json(timeline)
-        fresh = snapshot(plan['fps'], plan['sources'], state,
-                         beats=plan.get('beats',[]), roles=plan.get('roles'),
-                         review_ids=plan.get('review_ids',[]))
-        root = chatcut_transcripts.bundle(timeline, state)
-        if 'captions' in checks:
-            chatcut_captions.attach(fresh, state, root, plan.get('caption_snapshot'), caption_revision)
-        wanted = dialogue(fresh['sound'], fresh['additional_sound']) if 'speech' in checks else []
-        if fresh.get('captions'):
-            wanted = wanted + [c for c in fresh['sound'] + fresh['additional_sound']
-                               if c.get('role') != 'ambient']
-        if wanted:
-            chatcut_transcripts.attach(fresh, root, {c['source'] for c in wanted})
-        if read_json(timeline) != state:
-            raise ValueError('Timeline changed during readback. Refresh before review.')
+        import readback
+        fresh = readback.load(timeline, plan, checks, caption_revision)
         if 'caption_threshold_us' in plan:
             fresh['caption_threshold_us'] = plan['caption_threshold_us']
         fresh['decisions'] = plan.get('decisions',{})
@@ -491,20 +501,26 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('plan', type=Path)
     parser.add_argument('--out',required=True,type=Path)
-    parser.add_argument('--snapshot',type=Path,help='Full ChatCut timeline JSON for a fresh readback')
+    parser.add_argument('--snapshot',type=Path,help='Full ChatCut JSON, FCPXML or FCPXMLD for a fresh readback')
     parser.add_argument('--only',nargs='+',choices=CHECKS,help='Run only these checks (default: full audit)')
     parser.add_argument('--caption-revision',help='Current independent revision for detached caption pages')
+    parser.add_argument('--render',type=Path,help='Compare full render metadata against a snapshot')
     parser.add_argument('--sheets',action='store_true')
     parser.add_argument('--check',action='store_true',help='Also fail for pending sync, context or speech risks, unmeasured sound or caption mapping gaps')
     args = parser.parse_args()
+    if args.render and not args.snapshot:
+        parser.error('--render requires --snapshot')
     plan = load_plan(args.plan,args.snapshot,only=args.only,caption_revision=args.caption_revision)
     result = audit(plan,args.out,args.sheets)
+    if args.render:
+        result['summary']['render'] = media.compare_render(
+            args.render, plan['fps'], plan['snapshot']['duration'], bool(plan['sound'] or plan.get('additional_sound')))
     write_json(args.out/'joins.json',result)
     summary = result['summary'].copy()
     # Avoid printing zeroes for tests the caller did not ask to run.
-    fields = dict(sync=['sync_risks'], picture=['picture_clips','omissions'],
+    fields = dict(sync=['sync_risks'], picture=['picture_clips','connected_clips','omissions'],
                   speech=['audio_edges','flags','no_words','unmeasured_sources'],
-                  story=['beats','story','missing_steps'])
+                  sequence=['beats','sequence','missing_steps'])
     for name, keys in fields.items():
         if name not in summary['checks']:
             for key in keys:
@@ -512,7 +528,7 @@ if __name__ == '__main__':
     print(json.dumps(summary))
     if result['missing_steps']:
         raise SystemExit(2)
-    if args.check and (result['pending'] or result['mapping_gaps'] or result['unmeasured'] or
+    if args.check and (summary.get('render',{}).get('issues') or result['pending'] or result['mapping_gaps'] or result['unmeasured'] or
                        result.get('captions', {}).get('gaps') or
                        'unmeasured_edge' in result['summary']['flags']):
         raise SystemExit(3)

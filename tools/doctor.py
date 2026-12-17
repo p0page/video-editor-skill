@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import install
 
-sys.path.insert(0,str(install.SOURCE/'scripts'))
+sys.path[:0] = [str(install.SOURCE/name) for name in ('scripts','adapters')]
 REQUIRED = ('list_projects','read_project','inspect_asset','push_asset','edit_item','preview_timeline')
 
 
@@ -70,7 +70,7 @@ def writable(folder):
         (Path(tmp)/'probe').write_bytes(b'ok')
 
 
-def check(keep=False):
+def check(keep=False, backend='local', live=False):
     results = []
     def add(name,status,detail):
         results.append(dict(check=name,status=status,detail=detail))
@@ -104,18 +104,37 @@ def check(keep=False):
                 target = Path(tempfile.mkdtemp(prefix='video-editor-check-'))/'sample.mp4'
                 shutil.copyfile(sample,target)
                 return 'pass',str(target)
-        return 'pass','FFmpeg, ffprobe, H.264/AAC, audio measurement and cache hit verified.'
+        return 'pass',('H.264/AAC, audio measurement and cache hit verified. '
+                               +media.media_tool('ffmpeg')+' | '+media.media_tool('ffprobe'))
     mac = platform.mac_ver()[0]
     add('macOS','pass' if mac and int(mac.split('.')[0])>=13 else 'fail',mac or 'macOS 13+ required')
     add('Python','pass' if sys.version_info >= (3,9) else 'fail',platform.python_version())
     test('Skill link',link)
     test('Local storage',storage)
     test('Proxy',proxy)
-    app = next((p for p in [Path('/Applications/ChatCut.app'),Path.home()/'Applications/ChatCut.app']
-                if (p/'Contents/Info.plist').is_file()),None)
-    add('ChatCut Desktop','pass' if app else 'manual',str(app or 'Check Desktop location or install ChatCut.'))
-    test('MCP configuration',configuration)
-    add('Live verification','manual','Run the host checks in docs/installation.md in a fresh Codex conversation.')
+    if backend in ('chatcut','both'):
+        app = next((p for p in [Path('/Applications/ChatCut.app'),Path.home()/'Applications/ChatCut.app']
+                    if (p/'Contents/Info.plist').is_file()),None)
+        add('ChatCut Desktop','pass' if app else 'manual',str(app or 'Check Desktop location or install ChatCut.'))
+        test('MCP configuration',configuration)
+    if backend in ('fcp','both'):
+        import splicekit
+        from os import access, X_OK
+        tool = next((root/'Final Cut Pro.app/Contents/MacOS/fcptool'
+                     for root in (Path('/Applications'), Path.home()/'Applications/SpliceKit')
+                     if access(root/'Final Cut Pro.app/Contents/MacOS/fcptool', X_OK)), None)
+        add('FCPXML','pass' if tool else 'manual',str(tool or 'XML readback available. Check fcptool for library import.'))
+        server = splicekit.SERVER
+        add('SpliceKit MCP','pass' if access(server, X_OK) else 'manual',
+            str(server) if access(server, X_OK) else 'Offline FCPXML only. Check SPLICEKIT_MCP for live access.')
+        if live:
+            def bridge():
+                p = subprocess.run([sys.executable,'-B',splicekit.__file__,'status'],
+                                   text=True,capture_output=True,timeout=15)
+                return ('pass',p.stdout.strip()) if p.returncode==0 else ('fail',p.stderr.strip()[:300])
+            test('Live FCP',bridge)
+    if backend != 'fcp' or not live:
+        add('Live verification','manual','Check selected host capabilities in docs/installation.md.')
     return results
 
 
@@ -123,8 +142,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--json',action='store_true')
     parser.add_argument('--sample',action='store_true',help='Keep a private synthetic MP4 for host testing')
+    parser.add_argument('--backend',choices=('local','chatcut','fcp','both'),default='local')
+    parser.add_argument('--live',action='store_true',help='Probe the running SpliceKit bridge read-only')
     args = parser.parse_args()
-    rows = check(args.sample)
+    if args.live and args.backend not in ('fcp','both'):
+        parser.error('--live requires --backend fcp or both')
+    rows = check(args.sample, args.backend, args.live)
     if args.json:
         print(json.dumps(rows))
     else:

@@ -51,7 +51,7 @@ def change(*, dry_run=False, repair=False, uninstall=False):
         if not dry_run:
             path.unlink()
         return f'Remove link {path}'
-    for relative in ('SKILL.md','scripts/media.py','adapters/desktop.js'):
+    for relative in ('SKILL.md','scripts/media.py','adapters/readback.py'):
         if not (SOURCE/relative).is_file():
             raise ValueError('Incomplete checkout: '+relative)
     if status == 'linked':

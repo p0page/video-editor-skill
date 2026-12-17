@@ -4,6 +4,8 @@ Run the [local checker](checks.md) with `--only captions` for a read-only compar
 
 ## Choose the input
 
+- **Final Cut Pro.** Use a [current snapshot](../adapters/fcp.md#readback-and-checks). Select dialogue titles explicitly. Attach independent transcript rows to the placed source audio.
+
 - **Saved ChatCut timeline.** Use its current file under `timelines/`. The adapter follows the bound caption resource and ignores supplied cards. Disabled captions and empty tracks can yield no caption report.
 - **Detached timeline.** Page through `read_captions` for the same project, timeline and revision. Collect all visible cards using displayed text and timeline microseconds. Set `complete` only after the last page. Refresh the live revision independently and pass it with `--caption-revision "$REVISION"`. A missing or mismatched revision leaves a gap. Include source rows in the inventory.
 - **Draft.** Supply the cards array as `captions` alongside the proposed placements. Never reuse draft cards as live evidence.

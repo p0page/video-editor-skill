@@ -26,11 +26,15 @@ test('documented bootstrap works with quoted paths and both installation locatio
       return {content:[{type:'text',text:'{"projects":[]}'},{type:'text',text:'<memory>private</memory>'}]};
     };
   }
-  const run = name => vm.runInContext('(async()=>{'+snippet(name)+'})()',ctx);
+  const run = (name, chatcut=true) => vm.runInContext('(async()=>{'+
+    (chatcut ? snippet(name).replace('useChatCut = false','useChatCut = true') : snippet(name))+'})()',ctx);
   for (const base of [path.join(home,'.agents'),profile]) {
     const link = path.join(base,'skills/video-editor');
     fs.mkdirSync(path.dirname(link),{recursive:true});
     fs.symlinkSync(path.join(root,'skills/video-editor'),link);
+    stored.clear();
+    await run('skills/video-editor/references/host.md',false);
+    assert.equal(stored.has('video-editor/desktop'),false);
     await run('skills/video-editor/references/host.md');
     assert.equal(stored.get('video-editor/dir'),path.join(fs.realpathSync(path.dirname(link)),'video-editor'));
     await run('docs/installation.md');
@@ -42,6 +46,6 @@ test('documented bootstrap works with quoted paths and both installation locatio
   assert.deepEqual(invoked,['list_projects','list_projects']);
   assert.ok(!JSON.stringify(outputs).includes('private'));
   ctx.tools.mcp__chatcut_desktop__list_projects=async()=>({content:[{type:'text',text:'sign in'}]});
-  const noAccess = await vm.runInContext(stored.get('video-editor/verify-host'),ctx)({});
+  const noAccess = await vm.runInContext(stored.get('video-editor/verify-host'),ctx)({chatcut:true});
   assert.equal(noAccess.desktopRead,false);
 });

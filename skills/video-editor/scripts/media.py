@@ -3,6 +3,7 @@
 
 import argparse
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 import fcntl
 import hashlib
 import json
@@ -19,7 +20,10 @@ import tempfile
 US_PER_SECOND = 1_000_000
 MIB = 1024 * 1024
 PROXY_WINDOW_US = 120 * US_PER_SECOND
-CACHE_DIR = Path.home() / "Library" / "Caches" / "chatcut-native-video"
+CACHE_DIR = Path.home() / "Library" / "Caches" / "video-editor"
+OLD_CACHE = CACHE_DIR.with_name("chatcut-native-video")
+if OLD_CACHE.is_dir() and not CACHE_DIR.exists():
+    CACHE_DIR = OLD_CACHE
 CHATCUT_HELPERS = Path(
     "/Applications/ChatCut.app/Contents/Frameworks/"
     "Electron Framework.framework/Helpers"
@@ -29,14 +33,14 @@ PROFILE = 2
 
 
 def media_tool(name):
-    for path in (CHATCUT_HELPERS / name, Path("/opt/homebrew/bin") / name,
-                 Path("/usr/local/bin") / name):
-        if path.is_file() and os.access(path, os.X_OK):
-            return str(path)
     executable = shutil.which(name)
     if executable:
         return executable
-    raise ValueError(f"{name} is unavailable. Use ChatCut Desktop or install FFmpeg.")
+    for path in (Path("/opt/homebrew/bin") / name, Path("/usr/local/bin") / name,
+                 CHATCUT_HELPERS / name):
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    raise ValueError(f"{name} is unavailable. Install FFmpeg with ffprobe or check PATH.")
 
 
 def run(command):
@@ -88,6 +92,26 @@ def probe(path, audio_index=None, *, require_video=True):
     if duration_us <= 0:
         raise ValueError(f"No usable media duration: {path}")
     return duration_us, video, audio
+
+
+def compare_render(path, fps, frames, expect_audio):
+    """Check the full render against a snapshot, without claiming mix or picture equivalence."""
+    duration, video, audio = probe(path.resolve(strict=True))
+    fps = Fraction(str(fps))
+    actual = video.get('avg_frame_rate')
+    count = video.get('nb_frames', '')
+    count = int(count) if str(count).isdigit() else None
+    issues = []
+    if actual in (None, 'N/A', '0/0') or Fraction(actual) != fps:
+        issues.append('rate_unverified_or_changed')
+    if count != frames:
+        issues.append('frame_count_unavailable' if count is None else 'frame_count_mismatch')
+    if abs(duration * fps / US_PER_SECOND - frames) > 1:
+        issues.append('duration_mismatch')
+    if expect_audio and not audio:
+        issues.append('missing_audio_stream')
+    return dict(frames=count, expected_frames=frames, fps=actual, duration_us=duration,
+                audio_streams=audio['stream_count'] if audio else 0, issues=issues)
 
 
 def source_identity(path):

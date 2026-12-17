@@ -33,6 +33,6 @@ Pipe one JSON object on stdin to `python3 scripts/taste.py suggest` or `add`. Us
 
 Use `python3 scripts/taste.py confirm ID` for an explicitly endorsed candidate, `reject ID` to deactivate and suppress it, or `forget ID` to remove it at the user's request. `correct ID` reads the full replacement object on stdin, requires the same project scope and activates the correction. Omitted type and tags are preserved. Check the returned status and reread the matching scope. Repeated additions return the existing status without promoting entries.
 
-Older `genre` and `topic` values become tags. Legacy CLI flags are accepted with a warning and no longer filter entries.
+Older `genre` and `topic` values become tags. Use tags and rule text to judge relevance.
 
 Use only the local store and the current user's feedback. A missing rule, empty file, conflict, checkpoint or export never triggers a ChatCut memory lookup or write. For a separately requested migration, use user-provided entries with their original scope. Do not re-enable account memory tools.

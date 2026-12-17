@@ -1,6 +1,6 @@
 # Record a sampled decision
 
-Use this only to document an exception from [local checks](checks.md). Pending items can remain open. In a draft, a specific written reason keyed by pending ID in `decisions` records an explanation only. On readback use a fresh [ChatCut preview](../adapters/chatcut.md#timeline-operations) and the [native reader](native-audio.md). Pass the actual timeline ID, actual render start and the IDs being inspected. Here `start_us` and `end_us` are relative to that clip.
+Use this only to document an exception from [local checks](checks.md). Pending items can remain open. In a draft, a specific written reason keyed by pending ID in `decisions` records an explanation only. On readback use a fresh [ChatCut preview](../adapters/chatcut.md#timeline-operations) or [FCP render](../adapters/fcp.md) from the same timeline revision and the [native reader](native-audio.md). Pass the actual timeline ID, actual render start and the IDs being inspected. Here `start_us` and `end_us` are relative to that clip.
 
 ```javascript
 const receipt = await eval(load("video-editor/watch"))({

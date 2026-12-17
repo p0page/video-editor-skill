@@ -1,6 +1,6 @@
 # Load the Codex helpers
 
-In `functions.exec`, run this once per session, before the first Desktop or native call. Reload after a reset or update. The checkout may live anywhere. Use only a trusted installation. For a custom location use the absolute directory containing the active SKILL.md.
+In `functions.exec`, load only the requested helpers. Set `useChatCut` to true for ChatCut operations. The FCP adapter runs independently. Reload after a reset or update. The checkout may live anywhere. Use only a trusted installation. For a custom location use the absolute directory containing the active SKILL.md.
 
 ```javascript
 const found = await tools.exec_command({cmd:
@@ -10,8 +10,9 @@ if (found.exit_code !== 0 || dirs.length !== 1 || !dirs[0].startsWith("/"))
   throw new Error("Expected a single video-editor installation. Check both skill locations.");
 const dir = dirs[0];
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
-const entries = [["desktop","adapters/desktop.js"],["native-audio-reader","scripts/native-audio.js"],
-                 ["watch","scripts/native-media.js"],["transcript","adapters/chatcut.js"]];
+const useChatCut = false;
+const entries = [["native-audio-reader","scripts/native-audio.js"],["watch","scripts/native-media.js"]];
+if (useChatCut) entries.push(["desktop","adapters/desktop.js"],["transcript","adapters/chatcut.js"]);
 const loaded = [];
 for (const [key, file] of entries) {
   const r = await tools.exec_command({cmd:"cat " + quote(dir + "/" + file)});
@@ -19,5 +20,6 @@ for (const [key, file] of entries) {
   loaded.push([key, r.output]);
 }
 store("video-editor/dir", dir);
+store("video-editor/useChatCut", useChatCut);
 for (const [key, code] of loaded) store("video-editor/" + key, code);
 ```

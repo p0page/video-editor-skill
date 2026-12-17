@@ -23,9 +23,9 @@ def digest(value):
 def version():
     base = Path(__file__).resolve().parent
     h = hashlib.sha256()
-    for name in ('joins.py', 'boundaries.py', 'review.py', 'media.py', 'placements.py', 'captions.py',
-                 '../adapters/chatcut_plan.py', '../adapters/chatcut_transcripts.py', '../adapters/chatcut_captions.py'):
-        h.update((base/name).read_bytes())
+    files = [base/name for name in ('joins.py', 'boundaries.py', 'review.py', 'media.py', 'placements.py', 'captions.py')]
+    for path in files + sorted((base.parent/'adapters').glob('*.py')):
+        h.update(path.read_bytes())
     return h.hexdigest()[:16]
 
 
@@ -99,7 +99,8 @@ def record(plan, report, out):
         return
     try:
         timeline = plan.get('snapshot',{}).get('timeline_id')
-        group = digest('timeline:'+timeline if timeline else 'draft:'+str(out.resolve()))
+        backend = plan.get('snapshot',{}).get('backend','')
+        group = digest(backend+':timeline:'+timeline if timeline else 'draft:'+str(out.resolve()))
         data = json.dumps(facts(plan,report), sort_keys=True, allow_nan=False,
                           separators=(',',':')).encode()
         _append(group, data, int(time.time()))
