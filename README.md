@@ -31,7 +31,7 @@ In a new conversation, try `$video-editor` with a local clip and ask for a sugge
 
 The [native reader](skills/video-editor/references/native-audio.md) maps fixed proxy parts back to original time. It samples frames and short sound windows. A sparse pass does not guarantee continuous viewing. `records.py` reuses prior observations without requiring a scan. The editor always receives the originals.
 
-[Editorial defaults](skills/video-editor/references/taste.md) are private to the local account. Confirmed project and genre rules guide the edit. An optional preference checkpoint can capture direct feedback. Inferences stay inactive until confirmed. There is no watcher or comparison of manual edits.
+[Editorial defaults](skills/video-editor/references/taste.md) are private to the local account. The model uses free-form tags and each rule’s text to decide which confirmed preferences and workflow agreements fit the edit. Project-specific rules stay isolated. The model can consult editing techniques separately as needed. An optional preference checkpoint can capture direct feedback. Inferences stay inactive until confirmed. There is no watcher or comparison of manual edits.
 
 The [Desktop adapter](skills/video-editor/adapters/chatcut.md) rejects `manage_memory` calls and drops the separate `<memory>` index ChatCut may append to ordinary responses. For a client-wide block, append `"manage_memory"` to `disabled_tools` under the existing `[mcp_servers.chatcut_desktop]` in your Codex configuration. Preserve other entries and reconnect the client. This affects every Codex workflow using that server. It leaves ChatCut's own account settings unchanged. The adapter filters returned data, so the server may still generate an index internally.
 

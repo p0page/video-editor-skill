@@ -54,28 +54,64 @@ class NativeTest(unittest.TestCase):
                 records.record(source,key,note)
 
     def test_checkpoints_and_scope(self):
-        rule = dict(topic='pacing',text='Example',evidence='test',genre='VLOG')
+        rule = dict(tags=['vlog','pacing'],text='Example',evidence='test')
         item = taste.run('suggest',entry=rule)
-        self.assertEqual(taste.run('read',genre='vlog'),[])
-        self.assertEqual(taste.run('review',genre='vlog')['candidates'][0]['id'],item['id'])
+        self.assertEqual(taste.run('read'),[])
+        self.assertEqual(taste.run('review')['candidates'][0]['id'],item['id'])
         self.assertEqual(taste.run('add',entry=rule)['status'],'candidate')
         taste.run('confirm',uid=item['id'])
-        self.assertEqual(taste.run('read',genre='interview'),[])
         other = taste.run('add',entry=dict(rule,project='p'))
-        self.assertEqual(len(taste.run('read',project='q',genre='vlog')),1)
-        self.assertEqual(taste.run('read',project='p',genre='vlog')[0]['id'],other['id'])
-        self.assertEqual(taste.run('read',project='p'),[])
+        self.assertEqual(len(taste.run('read',project='q')),1)
+        self.assertEqual([r['id'] for r in taste.run('read',project='p')],[other['id'],item['id']])
         with self.assertRaises(ValueError):
             taste.run('correct',uid=other['id'],entry=rule)
         taste.run('correct',uid=other['id'],entry=dict(rule,project='p',text='Changed'))
-        self.assertEqual(taste.run('read',project='p',genre='vlog')[0]['text'],'Changed')
+        self.assertEqual(taste.run('read',project='p')[0]['text'],'Changed')
         taste.run('reject',uid=item['id'])
         self.assertEqual(taste.run('suggest',entry=rule)['status'],'rejected')
-        self.assertEqual(taste.run('read',genre='vlog'),[])
+        self.assertEqual(taste.run('read'),[])
         taste.run('forget',uid=other['id'])
-        self.assertEqual(taste.run('read',genre='vlog',project='p'),[])
+        self.assertEqual(taste.run('read',project='p'),[])
         self.assertEqual((taste.ROOT/'rules.json').stat().st_mode & 0o777,0o600)
         self.assertEqual(taste.ROOT.stat().st_mode & 0o777,0o700)
+
+    def test_free_tags_do_not_filter_or_grant_project_access(self):
+        base = dict(text='Example', evidence='test')
+        for tags in ([' VLOG ', '竖屏', 'vlog'], ['interview'], []):
+            taste.run('add',entry=dict(base,tags=tags))
+        taste.run('add',entry=dict(base,project='p',tags=['interview']))
+        taste.run('suggest',entry=dict(base,project='p',tags=['private']))
+        self.assertFalse(taste.run('review',project='q')['candidates'])
+        self.assertEqual([r['tags'] for r in taste.run('read')],[['vlog','竖屏'],['interview'],[]])
+        duplicate = taste.run('add',entry=dict(base,tags=['竖屏','Vlog']))
+        self.assertTrue(duplicate['duplicate'])
+        taste.run('correct',uid=duplicate['id'],entry=dict(base,text='revised'))
+        self.assertEqual(taste.run('read')[0]['tags'],['vlog','竖屏'])
+        taste.run('correct',uid=duplicate['id'],entry=dict(base,text='revised',tags=[]))
+        self.assertEqual(taste.run('read')[0]['tags'],[])
+        for tags in (None, 'vlog', [0], ['  ']):
+            with self.assertRaises(ValueError):
+                taste.run('add',entry=dict(base,tags=tags))
+
+    def test_legacy_labels_migrate_without_changing_status_or_project(self):
+        old = dict(id='legacy',genre='VLOG',topic='workflow',text='rule',
+                   project='p',status='candidate',evidence='test')
+        with taste.locked_rules() as rows:
+            rows.append(old)
+        self.assertFalse(taste.run('review')['candidates'])
+        view = taste.run('review',project='p')['candidates'][0]
+        self.assertEqual(view['tags'],['vlog','workflow'])
+        self.assertEqual(view['type'],'workflow')
+        with taste.locked_rules() as rows:
+            self.assertEqual(rows,[old])
+        base = dict(project='p',text='rule',evidence='test')
+        self.assertEqual(taste.run('add',entry=dict(base,tags=['workflow','vlog']))['status'],'candidate')
+        with taste.locked_rules() as rows:
+            self.assertEqual(rows,[view])
+        taste.run('reject',uid='legacy')
+        legacy = dict(base,genre='vlog',topic='workflow')
+        self.assertEqual(taste.run('suggest',entry=legacy)['status'],'rejected')
+        self.assertFalse(taste.run('read',project='p'))
 
     def test_unexpected_spacing_needs_review(self):
         sources = {'s':dict(duration_us=3000000)}
@@ -134,3 +170,47 @@ class NativeTest(unittest.TestCase):
             self.assertEqual(records.lookup(src,summary=True,audio_index=1)['heard_intervals'],0)
         with patch.object(media,'probe',return_value=(3000000,{},dict(index=1,stream_count=1))):
             self.assertEqual(records.lookup(src)['notes'][0]['text'],'old mic')
+
+    def test_techniques_are_optional_and_preserve_tags_and_status(self):
+        base = dict(tags=['interview','story'], evidence='feedback')
+        taste.run('add',entry=dict(base,type='preference',text='style'))
+        taste.run('add',entry=dict(base,type='workflow',text='approval'))
+        technique = dict(base,type='technique',text='method')
+        uid = taste.run('suggest',entry=technique)['id']
+        self.assertFalse(taste.run('read',kind='technique'))
+        self.assertEqual(taste.run('review')['candidates'][0]['type'],'technique')
+        taste.run('confirm',uid=uid)
+        self.assertEqual([r['text'] for r in taste.run('read')],['style','approval'])
+        taste.run('correct',uid=uid,entry=dict(text='revised method', evidence='test'))
+        updated = taste.run('read',kind='technique')[0]
+        self.assertEqual((updated['id'], updated['tags']), (uid, base['tags']))
+        taste.run('reject',uid=uid)
+        self.assertEqual(taste.run('add',entry=dict(base,text='revised method'))['status'],'rejected')
+        self.assertFalse(taste.run('read',kind='technique'))
+        with self.assertRaises(ValueError):
+            taste.run('add',entry=dict(technique,type='other'))
+
+    def test_legacy_tip_is_an_opt_in_technique(self):
+        base = dict(topic='story', evidence='feedback')
+        with taste.locked_rules() as rows:
+            rows.append(dict(base, id='old', type='tip', text='original', status='confirmed'))
+        self.assertFalse(taste.run('read'))
+        current = taste.run('read', kind='technique')
+        self.assertEqual(current[0]['type'], 'technique')
+        self.assertEqual(taste.run('read', kind='tip'), current)
+        taste.run('correct', uid='old', entry=dict(base, text='revised'))
+        taste.run('add', entry=dict(base, type='tip', text='another'))
+        with taste.locked_rules() as rows:
+            self.assertEqual([r['type'] for r in rows], ['technique', 'technique'])
+        self.assertFalse(taste.run('read'))
+
+    def test_legacy_defaults_and_atomic_rollback(self):
+        with taste.locked_rules() as rows:
+            for topic in ('pacing','workflow'):
+                rows.append(dict(id=topic,topic=topic,text='example',status='confirmed',evidence='test'))
+        self.assertEqual([r['type'] for r in taste.run('read')],['preference','workflow'])
+        with self.assertRaises(ValueError):
+            with taste.locked_rules() as rows:
+                rows.clear()
+                raise ValueError('abort')
+        self.assertEqual(len(taste.run('read')),2)

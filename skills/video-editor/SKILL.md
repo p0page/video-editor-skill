@@ -16,6 +16,6 @@ The active model (such as Astra) makes editorial decisions from the brief, foota
 
 ## Preserve the user's edit
 
-Before editorial planning, read confirmed defaults with `python3 scripts/taste.py read --project "$PROJECT_ID" --genre "$GENRE"`. Omit unknown filters. The current request takes precedence. Preferences never authorize uploads or exports.
+Before editorial planning, read confirmed preferences and workflow agreements with `python3 scripts/taste.py read --project "$PROJECT_ID"`. Omit `--project` if unknown. Use tags and rule text to judge relevance to the intended edit. Add `--type technique` separately if useful. The current request takes precedence. Preferences never authorize uploads or exports.
 
 Refresh the target and manual changes before writing. Preserve unrelated items, captions and intended links. Keep undo information and reread state before retrying an uncertain write. Report what changed and any material limits on what you actually saw, heard or verified.
