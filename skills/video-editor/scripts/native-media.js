@@ -29,6 +29,7 @@
     }
     if (r.exit_code !== 0) throw new Error(out.slice(-500));
     const parsed = JSON.parse(out);
+    if (parsed.review_color) evidence.review_color = parsed.review_color;
     return parsed.parts ?? [parsed];
   }
 

@@ -26,7 +26,10 @@ def rows(index):
         for i in range(count):
             targets = [length*(i+f)/count for f in (.1,.36,.64,.9)]
             chosen = [min(tiles, key=lambda x:abs(x[0]-t)) for t in targets]
-            yield dict(index=number, key=info['key'], times_us=[x[0] for x in chosen]), chosen
+            row = dict(index=number, key=info['key'], times_us=[x[0] for x in chosen])
+            if info.get('video',{}).get('color_transfer') in media.HDR:
+                row['review_color'] = 'bt709'
+            yield row, chosen
 
 
 def compose(cells, path, stripes=None):

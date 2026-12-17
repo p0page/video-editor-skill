@@ -38,7 +38,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Inspect a snapshot without opening an editor')
     parser.add_argument('snapshot', type=Path)
     parser.add_argument('--plan', type=Path, help='ChatCut inventory or optional FCP bindings')
+    parser.add_argument('--check-media',action='store_true',help='Probe trusted local FCP originals and compare asset formats')
     args = parser.parse_args()
     plan = read_json(args.plan) if args.plan else {}
     view = load(args.snapshot, plan, {'picture','sync','captions'})
+    if args.check_media:
+        if view['snapshot']['backend'] != 'fcp':
+            parser.error('--check-media requires FCPXML or FCPXMLD')
+        from fcp_plan import check_media
+        view['media_issues'] = check_media(view)
     print(json.dumps(view, ensure_ascii=False, allow_nan=False))

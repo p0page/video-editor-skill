@@ -10,6 +10,7 @@ from unittest.mock import patch
 SKILL = Path(__file__).resolve().parents[1]/'skills/video-editor'
 sys.path[:0] = [str(SKILL/'scripts'),str(SKILL/'adapters')]
 import joins
+import fcp_plan
 import media
 import splicekit
 
@@ -78,6 +79,86 @@ class ProjectTest(unittest.TestCase):
         self.assertFalse(joins.audit(p,self.out)['sync'])
         p['sound'][0]['in_us'] += 100000
         self.assertEqual(joins.audit(p,self.out)['sync'][0]['reasons'],['offset'])
+
+    def test_frame_sampling_preserves_source_and_child_clocks(self):
+        self.xml('''<asset-clip ref="v" offset="61s" start="3601s" duration="2s">
+          <conform-rate scaleEnabled="0" srcFrameRate="29.97" frameSampling="nearest-neighbor"/>
+          <adjust-conform type="fill"/>
+          <asset-clip ref="v" lane="1" offset="3602s" start="3604s" duration="1s"/>
+        </asset-clip>''')
+        self.file.write_text(self.file.read_text().replace('<asset id="v"',
+            '<format id="src" width="3840" height="2160" frameDuration="1001/30000s"/>'
+            '<asset format="src" id="v"'))
+        p = self.load()
+        self.assertEqual(p['snapshot']['gaps'],[])
+        self.assertEqual(p['snapshot']['format']['fps'],'30')
+        self.assertEqual(next(iter(p['sources'].values()))['format']['fps'],'30000/1001')
+        self.assertEqual([(c['frame'],c['frames'],c['in_us']) for c in p['picture']],
+                         [(30,60,1000000),(60,30,4000000)])
+        self.assertEqual(p['sound'][0]['frame'],30)
+        self.assertEqual(p['snapshot']['layers'][0]['spatial_conform'],'fill')
+        self.assertEqual(p['snapshot']['layers'][0]['sampling'],'nearest-neighbor')
+        xml = self.file.read_text()
+        for attr in ('','scaleEnabled="1"','scaleEnabled="0"'):
+            text = xml.replace('scaleEnabled="0"',attr)
+            if attr == 'scaleEnabled="0"':
+                text = text.replace('<adjust-conform','<timeMap/><adjust-conform')
+            self.file.write_text(text)
+            p = self.load()
+            self.assertEqual(p['picture'],[])
+            self.assertEqual([g['reason'] for g in p['snapshot']['gaps']],['unsupported_retime'])
+
+    def test_mixed_rate_alignment_keeps_source_clock_and_checks_handles(self):
+        from fractions import Fraction as F
+        self.xml('<asset-clip ref="v" offset="60s" start="3601001/1000s" duration="1s"/>')
+        self.file.write_text(self.file.read_text().replace('<asset id="v"',
+            '<format id="src" frameDuration="1001/30000s"/><asset format="src" id="v"'))
+        p = self.load()
+        self.assertEqual(p['snapshot']['start_alignment'][0]['suggested_start'],'3601s')
+        self.assertEqual(p['picture'][0]['in_us'],1001000)
+        align = fcp_plan.project_start
+        self.assertEqual(align(F(307267961,30000),30,origin=F(30677647,3000),duration=20,length=1),
+                         F(307268,30))
+        self.assertEqual(align(0,30,origin=F(1,1000),duration=2,length=1),F(1,30))
+        self.assertEqual(align(2,30,origin=0,duration=2,length=1),1)
+        with self.assertRaises(ValueError):
+            align(0,30,origin=F(1,1000),duration=1,length=1)
+
+    def test_hdr_conversion_conflict_and_disabled_effect(self):
+        self.xml('''<asset-clip ref="v" offset="60s" start="3600s" duration="1s">
+          <adjust-colorConform enabled="1" autoOrManual="manual" conformType="conformHLGtoSDR"/>
+          <filter-video ref="fx" name="localized"><param value="mode"/></filter-video>
+        </asset-clip>''')
+        xml = self.file.read_text().replace('<format id="fmt"', '<format colorSpace="1-1-1 (Rec. 709)" id="fmt"')
+        xml = xml.replace('<asset id="v"',
+            '<effect id="fx" uid="FxPlug:7E2022A5-202B-4EEB-A311-AC2B585D01B1"/>'
+            '<format id="hdr" colorSpace="9-18-9 (Rec. 2020 HLG)"/><asset format="hdr" id="v"')
+        self.file.write_text(xml)
+        p = self.load()
+        self.assertEqual(len(p['picture']),1)
+        self.assertEqual([g['reason'] for g in p['snapshot']['gaps']],['check_stacked_hdr_conversion'])
+        self.assertEqual(p['snapshot']['layers'][0]['hdr_tools'],[['mode']])
+        for off in (xml.replace('enabled="1"','enabled="0"'),xml.replace('conformHLGtoSDR','conformNone'),
+                    xml.replace('ref="fx"','ref="fx" enabled="0"')):
+            self.file.write_text(off)
+            self.assertEqual(self.load()['snapshot']['gaps'],[])
+        self.file.write_text(off.replace('conformHLGtoSDR','conformPQtoSDR'))
+        self.assertEqual(self.load()['snapshot']['gaps'][0]['reason'],'check_color_conversion_direction')
+
+    def test_source_preflight_compares_asset_not_project(self):
+        self.xml('<asset-clip ref="v" start="3600s" duration="1s"/>')
+        p = self.load()
+        src = next(iter(p['sources'].values()))
+        src['format'] = dict(width='2160',height='3840',fps='30000/1001',colorSpace='9-18-9 (Rec. 2020 HLG)')
+        v = dict(width=3840,height=2160,color_transfer='arib-std-b67',r_frame_rate='30000/1001',
+                 avg_frame_rate='2996/100',side_data_list=[dict(rotation=-90),
+                 dict(dv_profile=8,dv_bl_signal_compatibility_id=4)])
+        with patch.object(media,'probe',return_value=(1000000,v,None)):
+            self.assertEqual(fcp_plan.check_media(p),[])
+            self.assertEqual(src['original_video']['dolby_vision'],dict(profile=8,compatibility=4))
+            src['format'].update(width='1920',height='1080',fps='30',colorSpace='1-1-1')
+            self.assertEqual([g['reason'] for g in fcp_plan.check_media(p)],
+                ['check_asset_dimensions','check_asset_frame_rate','check_asset_color_space'])
 
     def test_bundle_binding_and_gaps(self):
         self.xml("""<asset-clip ref="v" offset="60s" start="3600s" duration="1s">

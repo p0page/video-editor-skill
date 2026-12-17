@@ -8,6 +8,8 @@ To reuse observations, run `python3 scripts/records.py read --summary --inventor
 
 Choose windows and density for the question. `python3 scripts/media.py windows "$ORIGINAL"` lists possible ranges without encoding. Avoid requesting a full hour in one call. Prefer one native request per observation so images are not discarded by output limits.
 
+For tagged HLG and PQ, review proxies and contact sheets use an SDR Rec. 709 rendition. The original remains the editing source. Use the editor and target display for grading and judging HDR highlights. A Dolby Vision record alone does not specify the transfer function. If FFmpeg lacks perceptual scaling or zscale with tonemap, report the limitation and avoid substituting an unconverted preview.
+
 ## Watch
 
 [Load the host helpers](host.md) once per session. In `functions.exec` call the reader with an absolute path and source microseconds.

@@ -4,6 +4,7 @@
 import argparse
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -27,6 +28,7 @@ CHATCUT_HELPERS = Path(
 )
 # Bump when the encoding or timestamp policy changes.
 PROFILE = 2
+HDR = {'arib-std-b67':'HLG', 'smpte2084':'PQ'}
 
 
 def media_tool(name):
@@ -89,6 +91,47 @@ def probe(path, audio_index=None, *, require_video=True):
     if duration_us <= 0:
         raise ValueError(f"No usable media duration: {path}")
     return duration_us, video, audio
+
+
+def video_format(video):
+    """Report stream metadata without guessing a constant cadence or an SDR default."""
+    info = {k:video[k] for k in ('width','height','pix_fmt','r_frame_rate','avg_frame_rate',
+            'color_primaries','color_transfer','color_space','color_range') if k in video}
+    for side in video.get('side_data_list',[]):
+        if 'dv_profile' in side:
+            info['dolby_vision'] = dict(profile=side['dv_profile'],
+                compatibility=side.get('dv_bl_signal_compatibility_id'))
+        if 'rotation' in side:
+            info['rotation'] = side['rotation']
+    return info
+
+
+@lru_cache(maxsize=4)
+def hdr_filter(ffmpeg):
+    # Prefer the bundled scaler's perceptual mapping. Older builds may use zimg.
+    options = run([ffmpeg, '-hide_banner','-h','filter=scale'])
+    if 'out_transfer' in options and 'perceptual' in options:
+        return ('scale=out_color_matrix=bt709:out_primaries=bt709:out_transfer=bt709:'
+                'out_range=tv:intent=perceptual,format=yuv420p')
+    filters = run([ffmpeg, '-hide_banner','-filters'])
+    if ' zscale ' in filters and ' tonemap ' in filters:
+        return ('zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,'
+                'tonemap=tonemap=mobius:desat=2,zscale=t=bt709:m=bt709:r=limited,format=yuv420p')
+    raise ValueError('HDR review needs FFmpeg with perceptual scale or zscale + tonemap')
+
+
+def review_scale(video, scale):
+    if video.get('color_transfer') not in HDR:
+        return scale
+    mapping = hdr_filter(media_tool('ffmpeg'))
+    if mapping.startswith('scale='):
+        return scale + ':' + mapping[len('scale='):]
+    return scale + ',format=yuv420p10le,' + mapping
+
+
+def valid_proxy(video, proxy):
+    return video.get('color_transfer') not in HDR or all(
+        proxy.get(k) == 'bt709' for k in ('color_transfer','color_primaries','color_space'))
 
 
 def compare_render(path, fps, frames, expect_audio):
@@ -182,7 +225,9 @@ def encode(source, output, start, end, bitrate, video, audio):
         "h='min(ih,if(gte(iw,ih),720,1280))':"
         "force_original_aspect_ratio=decrease:force_divisible_by=2"
     )
-    cmd += ["-vf", scale, "-fps_mode", "vfr", "-c:v", codec, "-pix_fmt", "yuv420p"]
+    cmd += ["-vf", review_scale(video,scale), "-fps_mode", "vfr", "-c:v", codec, "-pix_fmt", "yuv420p"]
+    if video.get('color_transfer') in HDR:
+        cmd += ['-color_primaries','bt709','-color_trc','bt709','-colorspace','bt709','-color_range','tv']
     if codec == "libx264":
         cmd += ["-preset", "fast", "-crf", "24", "-maxrate", f"{bitrate}k",
                 "-bufsize", f"{2 * bitrate}k"]
@@ -206,7 +251,9 @@ def read_info(path, out, origin, start, end, duration, length, hit, audio):
     }
 
 
-def proxy_layout(root, identity, duration_us, limit, audio=None):
+def proxy_layout(root, identity, duration_us, limit, audio=None, video=None):
+    if video and video.get('color_transfer') in HDR:
+        identity = (*identity, 'hdr-review-709-v1')
     if audio and audio.get("stream_count", 1) > 1:
         identity = (*identity, "audio", audio["index"])
     key = hashlib.sha256(json.dumps([PROFILE, identity, limit]).encode()).hexdigest()
@@ -226,12 +273,13 @@ def prepare(args, path, identity, start, end, duration_us, video, audio):
         raise ValueError("Expected a positive max-mib.")
     if source_identity(path) != identity:
         raise ValueError("The source changed while reading metadata.")
-    if (not args.proxy and identity[3] <= limit and compatible(path, video, audio)
+    if (not args.proxy and video.get('color_transfer') not in HDR
+            and identity[3] <= limit and compatible(path, video, audio)
             and (not audio or audio.get("stream_count", 1) == 1)):
         return read_info(path, path, 0, start, end, duration_us, duration_us, False, audio)
     root = args.cache_dir.expanduser().resolve()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    span, outputs = proxy_layout(root, identity, duration_us, limit, audio)
+    span, outputs = proxy_layout(root, identity, duration_us, limit, audio, video)
     parts = []
     # Serialize local encodes, including cleanup, across simultaneous requests.
     with storage.pool_lock(root):
@@ -259,8 +307,8 @@ def prepare(args, path, identity, start, end, duration_us, video, audio):
                     raise ValueError("Unexpected symlink in proxy cache.")
                 if out.is_file() and 0 < out.stat().st_size <= limit:
                     try:
-                        length, _, sound = probe(out)
-                        hit = ((audio is None) == (sound is None)
+                        length, proxy, sound = probe(out)
+                        hit = (valid_proxy(video,proxy) and (audio is None) == (sound is None)
                                and abs(length - (hi - lo)) <= 250000 and length > a - lo)
                     except ValueError:
                         pass
@@ -276,7 +324,9 @@ def prepare(args, path, identity, start, end, duration_us, video, audio):
                             break
                     else:
                         raise ValueError("Proxy exceeds file budget after bitrate retries.")
-                    length, _, sound = probe(scratch)
+                    length, proxy, sound = probe(scratch)
+                    if not valid_proxy(video,proxy):
+                        raise ValueError('HDR review proxy is missing Rec. 709 color tags')
                     if (audio is None) != (sound is None) or abs(length - (hi - lo)) > 250000:
                         raise ValueError("Proxy duration or audio differs from source.")
                     if source_identity(path) != identity:
@@ -324,7 +374,7 @@ def main():
         start, end = source_range(args, duration_us)
         if args.command == "windows":
             result = {
-                "input_path": str(path), "input_duration_us": duration_us,
+                "input_path": str(path), "input_duration_us": duration_us, "video": video_format(video),
                 "has_audio": audio is not None, "windows": windows(args, start, end),
             }
         else:
@@ -333,6 +383,8 @@ def main():
                     result = prepare(args, path, identity, start, end, duration_us, video, audio)
             else:
                 result = prepare(args, path, identity, start, end, duration_us, video, audio)
+            if video.get('color_transfer') in HDR:
+                result['review_color'] = dict(source=HDR[video['color_transfer']], proxy='bt709')
         print(json.dumps(result, ensure_ascii=False))
     except (OSError, ValueError, InvalidOperation, OverflowError) as error:
         print(f"media.py: {error}", file=sys.stderr)

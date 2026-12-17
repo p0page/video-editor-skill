@@ -1,6 +1,7 @@
 """Map an FCP project to read-only evidence. Never rebuild a project from this view."""
 from fractions import Fraction
 from hashlib import sha256
+from math import ceil, floor
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
 import xml.etree.ElementTree as ET
@@ -25,6 +26,77 @@ def original(asset):
     uri = urlsplit(rep.get('src', '') if rep is not None else asset.get('src', ''))
     if uri.scheme == 'file' and uri.netloc in ('', 'localhost') and uri.path.startswith('/'):
         return unquote(uri.path)
+
+
+def video_format(fmt):
+    if fmt is None:
+        return {}
+    result = {k:fmt.get(k) for k in ('width','height','colorSpace','frameDuration') if fmt.get(k)}
+    if 'frameDuration' in result:
+        interval = seconds(result['frameDuration'])
+        if interval > 0:
+            result['fps'] = str(1/interval)
+    return result
+
+
+def retimed(node):
+    # scaleEnabled defaults to 1. With scaling explicitly off, sampling changes
+    # the displayed frame, not the elapsed time or the clock of attached items.
+    return node.find('timeMap') is not None or any(
+        c.get('scaleEnabled') != '0' for c in node.findall('conform-rate'))
+
+
+def project_start(start, fps, *, origin, duration, length):
+    """Align a generated normal-speed video in-point on the absolute sequence grid."""
+    first = ceil(origin * fps)
+    last = floor((origin + duration - length) * fps)
+    if first > last:
+        raise ValueError('No project-aligned in-point fits the source handles')
+    return Fraction(min(last, max(first, round(start * fps)))) / fps
+
+
+def hdr_tool(effect, resources):
+    ref = resources.get(effect.get('ref'), {})
+    return (ref.get('uid','').upper() == 'FXPLUG:7E2022A5-202B-4EEB-A311-AC2B585D01B1'
+            or (ref.get('name') or effect.get('name')) in ('HDR Tools', 'HDR 工具'))
+
+
+def check_media(view):
+    """Opt-in check of trusted originals against their asset formats, never the sequence size."""
+    import media
+    issues = []
+    for src, meta in view['sources'].items():
+        if meta.get('kind') != 'video':
+            continue
+        path = Path(meta.get('path') or '')
+        if not path.is_file():
+            issues.append(dict(source=src,reason='original_unavailable'))
+            continue
+        try:
+            _, stream, _ = media.probe(path)
+        except (OSError,ValueError):
+            issues.append(dict(source=src,reason='original_probe_failed'))
+            continue
+        video = meta['original_video'] = media.video_format(stream)
+        fmt = meta['format']
+        size = (str(video['width']),str(video['height']))
+        sizes = [size]
+        if video.get('rotation',0) % 180:
+            sizes.append(size[::-1])
+        if (fmt.get('width'),fmt.get('height')) not in sizes:
+            issues.append(dict(source=src,reason='check_asset_dimensions'))
+        nominal = video.get('r_frame_rate')
+        if nominal and nominal != '0/0' and (fmt.get('fps') or stream.get('nb_frames') != '1'):
+            if not fmt.get('fps') or abs(Fraction(fmt['fps'])-Fraction(nominal)) > Fraction(1,1000):
+                issues.append(dict(source=src,reason='check_asset_frame_rate'))
+        transfer = video.get('color_transfer')
+        code = {'arib-std-b67':'9-18-9','smpte2084':'9-16-9'}.get(transfer)
+        declared = fmt.get('colorSpace','').partition(' ')[0]
+        if (code and declared != code) or (transfer == 'bt709' and declared in ('9-18-9','9-16-9')):
+            issues.append(dict(source=src,reason='check_asset_color_space'))
+        if 'dolby_vision' in video and not code:
+            issues.append(dict(source=src,reason='check_dolby_vision_transfer'))
+    return issues
 
 
 def readback(path, plan, checks, caption_revision=None):
@@ -64,6 +136,7 @@ def readback(path, plan, checks, caption_revision=None):
     uid = project.get('uid')
     key = digest(((library or '')+'\n'+uid).encode()) if uid else revision
     layers, gaps, cards, picture, sound, extra = [], [], [], [], [], []
+    alignment = []
     supplied = plan.get('sources', {})
     sources = {}
     by_path = {m['path']:k for k,m in supplied.items() if m.get('path')}
@@ -91,6 +164,8 @@ def readback(path, plan, checks, caption_revision=None):
         origin = seconds(asset.get('start','0s'))
         meta.update(path=filename, kind='video' if asset.get('hasVideo')=='1' else 'audio',
                     asset_uid=asset.get('uid'), start_us=us(origin))
+        if asset.get('hasVideo') == '1':
+            meta['format'] = video_format(resources.get(asset.get('format')))
         if 'duration' in asset.attrib:
             meta['declared_duration_us'] = us(seconds(asset.get('duration')))
         sources[src] = meta
@@ -99,7 +174,31 @@ def readback(path, plan, checks, caption_revision=None):
             return
         if not filename or not Path(filename).is_file():
             gap(layer, 'original_unavailable')
-        if node.find('timeMap') is not None or node.find('conform-rate') is not None:
+        if asset.get('hasVideo') == '1' and node.get('srcEnable') != 'audio':
+            spatial = node.find('adjust-conform')
+            if spatial is not None and spatial.get('type','fit') != 'fit':
+                layer['spatial_conform'] = spatial.get('type')
+            rate = node.find('conform-rate')
+            if rate is not None:
+                layer['sampling'] = rate.get('frameSampling','floor')
+            color = node.find('adjust-colorConform')
+            if color is not None:
+                layer['color_conform'] = dict(color.attrib)
+            tools = [fx for fx in node.findall('filter-video')
+                     if fx.get('enabled','1') != '0' and hdr_tool(fx,resources)]
+            if tools:
+                layer['hdr_tools'] = [[p.get('value') for p in fx.findall('param')] for fx in tools]
+            if color is not None and color.get('enabled','1') != '0':
+                conversion = color.get('conformType','conformNone')
+                auto = color.get('autoOrManual','automatic') == 'automatic'
+                if tools and (conversion != 'conformNone' or auto):
+                    gap(layer, 'check_stacked_hdr_conversion', 'picture')
+                if not auto and conversion in ('conformHLGtoSDR','conformPQtoSDR'):
+                    expected = '9-18-9' if conversion == 'conformHLGtoSDR' else '9-16-9'
+                    if (not meta['format'].get('colorSpace','').startswith(expected)
+                            or not fmt.get('colorSpace','').startswith('1-1-1')):
+                        gap(layer, 'check_color_conversion_direction', 'picture')
+        if retimed(node):
             gap(layer, 'unsupported_retime')
             return
         pos, stop = layer['frame'], layer['end']
@@ -120,6 +219,18 @@ def readback(path, plan, checks, caption_revision=None):
         if not video and not audio and asset.get('hasAudio') != '1' and asset.get('hasVideo') != '1':
             gap(layer, 'unknown_asset_streams')
         if video:
+            # A subframe start on a mixed-rate primary clip can create a one-frame
+            # tail on import. Suggest a writer-side correction, never shift readback.
+            rate = meta['format'].get('fps')
+            if (not connected and rate and Fraction(rate) != fps and (start * fps).denominator != 1
+                    and 'duration' in asset.attrib):
+                try:
+                    aligned = project_start(start, fps, origin=origin, duration=seconds(asset.get('duration')),
+                                            length=seconds(node.get('duration')))
+                except ValueError:
+                    aligned = None
+                alignment.append(dict(item=layer['id'],frame=pos,start=node.get('start'),
+                                      suggested_start=str(aligned)+'s' if aligned is not None else None))
             picture.append(dict(source=src, frame=pos, frames=stop-pos, in_us=us(start-origin),
                                 item_id=layer['id'], track=layer['track'], connected=connected,
                                 sync_expected=audio, review_context=layer['id'] in plan.get('review_ids',[])))
@@ -192,7 +303,7 @@ def readback(path, plan, checks, caption_revision=None):
             layer['state'] = node.tag
             if node.tag == 'asset-clip':
                 asset_clip(node, layer, start, at, attached)
-                if node.find('timeMap') is not None or node.find('conform-rate') is not None:
+                if retimed(node):
                     continue
             elif node.tag in ('title','caption'):
                 text = ''.join(''.join(c.itertext()) for c in node.findall('text')).strip()
@@ -218,6 +329,6 @@ def readback(path, plan, checks, caption_revision=None):
                     project_uid=uid, project=project.get('name'), revision=revision,
                     event=event.get('name') if event is not None else None,
                     event_uid=event.get('uid') if event is not None else None,
-                    layers=layers, gaps=gaps)
+                    format=video_format(fmt), start_alignment=alignment, layers=layers, gaps=gaps)
     return dict(fps=str(fps), sources=sources, picture=picture, sound=sound,
                 additional_sound=extra, snapshot=snapshot, beats=plan.get('beats',[]), captions=cards)

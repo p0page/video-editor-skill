@@ -12,8 +12,8 @@ import survey
 def describe(src, audio_index=None):
     path = Path(src).expanduser().resolve(strict=True)
     key = survey.key_for(media.source_identity(path))
-    duration, _, audio = media.probe(path, audio_index)
-    return dict(source=str(path), key=key, duration_us=duration,
+    duration, video, audio = media.probe(path, audio_index)
+    return dict(source=str(path), key=key, duration_us=duration, video=media.video_format(video),
                 has_audio=audio is not None, pages=[],
                 audio_index=audio.get('index') if audio else None,
                 audio_streams=audio.get('stream_count', 1) if audio else 0)

@@ -19,7 +19,7 @@ def summarize(view):
         # XML node paths, lane numbers and runtime handles can change on a plain undo.
         row = {k:item[k] for k in ('source','group','state','connected','in_us','rate','gain_db',
                'audio','video','audio_role','volume','volume_keys','text','components',
-               'fade_in','fade_out','linked') if k in item}
+               'fade_in','fade_out','linked','sampling','spatial_conform','color_conform','hdr_tools') if k in item}
         if snap['backend'] == 'chatcut':
             row.update(id=item['id'],track=item.get('track'))
         row.update(frame=item['frame'], frames=item['end']-item['frame'])

@@ -40,14 +40,14 @@ def key_for(identity):
 def inputs(src, identity, length, video, sound):
     # Reuse an existing set of proxies, never populate a cold cache for a survey.
     limit = 24 * media.MIB
-    span, files = media.proxy_layout(media.CACHE_DIR, identity, length, limit, sound)
+    span, files = media.proxy_layout(media.CACHE_DIR, identity, length, limit, sound, video)
     if all(p.is_file() and not p.is_symlink() and 0 < p.stat().st_size <= limit for p in files):
         parts = []
         try:
             for i, p in enumerate(files):
                 actual, v, a = media.probe(p)
                 size = min(span, length - i * span)
-                if abs(actual - size) > 250000 or bool(sound) != bool(a):
+                if abs(actual - size) > 250000 or bool(sound) != bool(a) or not media.valid_proxy(video,v):
                     break
                 os.utime(p, None)
                 parts.append((p, i * span, size, v, a))
@@ -132,8 +132,9 @@ def render(file, video, indices, directory, start):
     # Select by decoded frame ordinal, so timestamps are valid even for VFR.
     pattern = directory / 'page-%05d.jpg'
     expr = '+'.join('eq(n,%d)' % i for i in indices)
-    vf = ("select='"+expr+"',scale=256:160:force_original_aspect_ratio=decrease,"
-          "pad=256:160:(ow-iw)/2:(oh-ih)/2,tile=4x4:padding=2:color=black")
+    scale = media.review_scale(video,'scale=256:160:force_original_aspect_ratio=decrease')
+    vf = ("select='"+expr+"',"+scale+
+          ",pad=256:160:(ow-iw)/2:(oh-ih)/2,tile=4x4:padding=2:color=black")
     media.run([media.media_tool('ffmpeg'), '-v','error','-nostdin','-threads','3',
                '-i',str(file),'-map','0:'+str(video['index']),'-an','-vf',vf,
                '-fps_mode','vfr','-q:v','4','-start_number',str(start),str(pattern)])
@@ -148,11 +149,17 @@ def scan(src, dest, *, managed=False):
     report = folder / 'survey.json'
     with (folder/'.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        probed = None
         if report.exists():
             info = read_json(report)
-            if all((folder/p['file']).is_file() for p in info['pages']):
+            if 'video' not in info:
+                probed = media.probe(src)
+                if probed[1].get('color_transfer') not in media.HDR:
+                    info['video'] = media.video_format(probed[1])
+                    write_json(report, info)
+            if 'video' in info and all((folder/p['file']).is_file() for p in info['pages']):
                 return summary(report,info,True)
-        length, v, a = media.probe(src)
+        length, v, a = probed or media.probe(src)
         step = 250000 if length <= 5*SECOND else 500000 if length <= 15*SECOND else SECOND if length <= 60*SECOND else 3*SECOND
         if managed:
             with storage.pool_lock(media.CACHE_DIR):
@@ -161,7 +168,7 @@ def scan(src, dest, *, managed=False):
                     storage.claim(dest, [p[0] for p in parts])
         else:
             parts = inputs(src, identity, length, v, a)
-        info = dict(key=key,version=VERSION,source=str(src),duration_us=length,
+        info = dict(key=key,version=VERSION,source=str(src),duration_us=length,video=media.video_format(v),
                     has_audio=bool(a),audio_index=a['index'] if a else None,
                     audio_streams=a.get('stream_count',1) if a else 0,step_us=step,scanned_frames=0,pages=[],cuts_us=[],
                     motion=[],sound_events=[],seams_us=[],used_proxy=parts[0][0]!=src)
