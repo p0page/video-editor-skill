@@ -41,7 +41,10 @@ test('native evidence maps returned samples across a proxy seam and never invent
   }));
   let played = 0;
   const ctx = {load,store,text(){},image(){},audio(){played++}, tools:{
-    async exec_command(){return {exit_code:0,output:JSON.stringify({parts})}},
+    async exec_command({cmd}){
+      assert.ok(cmd.includes(" --project='my film'"));
+      return {exit_code:0,output:JSON.stringify({parts})};
+    },
     async mcp__codex_apps__video_understanding_get_metadata({path}){
       return {structuredContent:{source_ref:path,duration_seconds:120,has_audio:true}};
     },
@@ -56,7 +59,7 @@ test('native evidence maps returned samples across a proxy seam and never invent
   const script = name => fs.readFileSync(path.join(__dirname,'../skills/video-editor/scripts/'+name+'.js'),'utf8');
   store('video-editor/native-audio-reader',script('native-audio'));
   const watch=vm.runInNewContext(script('native-media'),ctx);
-  const args={path:'/source',start_us:119000000,end_us:121000000};
+  const args={project:'my film',path:'/source',start_us:119000000,end_us:121000000};
   const seen = await watch(args);
   assert.deepEqual(Array.from(seen.frames_us),[119250000,120250000]);
   assert.equal(seen.heard_us.length,0);

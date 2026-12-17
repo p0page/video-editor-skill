@@ -4,7 +4,7 @@ Use this only to document an exception from [local checks](checks.md). Pending i
 
 ```javascript
 const receipt = await eval(load("video-editor/watch"))({
-  path: clipPath, start_us, end_us, listen: true, review: true,
+  project: projectId, path: clipPath, start_us, end_us, listen: true, review: true,
   preview: {timeline_id: timelineId, from_frame: actualRenderStart, ids: window.ids}
 });
 store("video-editor/current-review", receipt);

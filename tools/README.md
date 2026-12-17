@@ -6,7 +6,7 @@ The editing skill uses the shipping defaults. Run historical analysis, model-ass
 
 Each completed `joins.audit` call, including a run with outstanding checks, can append one record to `~/Library/Application Support/video-editor/audit-history/runs.sqlite3`. The writer uses existing data. It never opens more footage, contacts a service, asks for annotations or passes historical examples into the model. It skips unavailable storage and lock contention without changing the audit result.
 
-Set `VIDEO_EDITOR_AUDIT_HISTORY=0` in the process environment to stop recording. To remove history, close any jobs using the database and remove only the `audit-history` directory. This leaves project reports, source notes and preference files intact.
+Recording is off by default. Set `VIDEO_EDITOR_AUDIT_HISTORY=1` in the process environment to enable it for development. To remove history, close any jobs using the database and remove only the `audit-history` directory. This leaves project reports, source notes and preference files intact.
 
 The local SQLite table `runs` stores a sequence, Unix timestamp, hashed scope, payload digest, payload byte count and UTF-8 JSON payload. A scope represents a timeline or a draft output directory. Consecutive identical observations within that scope collapse into one entry. Returning to an earlier state after a change produces a new entry. On subsequent writes, records expire after 90 days. The newest 2,000 records fit within a combined 64 MiB payload budget. SQLite overhead is separate. An oversized record is skipped.
 

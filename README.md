@@ -31,7 +31,7 @@ In a new conversation, try `$video-editor` with a local clip and ask for a sugge
 
 The [native reader](skills/video-editor/references/native-audio.md) maps fixed proxy parts back to original time. It samples frames and short sound windows. A sparse pass does not guarantee continuous viewing. `records.py` reuses prior observations without requiring a scan. The editor always receives the originals.
 
-[Editorial defaults](skills/video-editor/references/taste.md) are private to the local account. The model uses free-form tags and each rule’s text to decide which confirmed preferences and workflow agreements fit the edit. Project-specific rules stay isolated. The model can consult editing techniques separately as needed. An optional preference checkpoint can capture direct feedback. Inferences stay inactive until confirmed. There is no watcher or comparison of manual edits.
+[Editorial defaults](skills/video-editor/references/taste.md) are private to the local account. The model uses free-form tags and each rule’s text to decide which confirmed preferences and workflow agreements fit the edit. Project-specific rules stay isolated. The model can consult editing techniques separately as needed. An optional preference checkpoint can capture direct feedback. Inferences stay inactive until confirmed. Optional [snapshot comparison](skills/video-editor/references/checks.md#compare-snapshots) is separate from preferences.
 
 The [Desktop adapter](skills/video-editor/adapters/chatcut.md) rejects `manage_memory` calls and drops the separate `<memory>` index ChatCut may append to ordinary responses. For a client-wide block, append `"manage_memory"` to `disabled_tools` under the existing `[mcp_servers.chatcut_desktop]` in your Codex configuration. Preserve other entries and reconnect the client. This affects every Codex workflow using that server. It leaves ChatCut's own account settings unchanged. The adapter filters returned data, so the server may still generate an index internally.
 
@@ -40,8 +40,9 @@ The [Desktop adapter](skills/video-editor/adapters/chatcut.md) rejects `manage_m
 No timeline or external recognition service is required for the following commands. Use a separate working folder for each project. Pass the current input list when refreshing the index.
 
 ```sh
-out="$(mktemp -d)"
-python3 skills/video-editor/scripts/survey.py scan --out "$out" /path/to/clip.mp4
+project="sample-edit"
+python3 skills/video-editor/scripts/survey.py scan --project "$project" /path/to/clip.mp4
+out="$(python3 skills/video-editor/scripts/storage.py path --project "$project")"
 python3 skills/video-editor/scripts/overview.py "$out/index.json"
 ```
 
@@ -53,7 +54,11 @@ The [survey guide](skills/video-editor/references/survey.md) describes how to re
 
 [Join evidence](skills/video-editor/references/joins.md) covers source gaps, declared source sequences and speech boundaries. [Caption timing](skills/video-editor/references/captions.md) uses independent timestamps from ChatCut or another recognizer. The model can [record sampled review](skills/video-editor/references/review.md) when a preview helps resolve a finding.
 
-Join audits automatically keep a [local history of measurements](tools/README.md) for up to 90 days, 2,000 entries or 64 MiB of payloads. Set `VIDEO_EDITOR_AUDIT_HISTORY=0` to disable it. This history is separate from project reports and preferences. It adds no model requests, background jobs or output to the edit. Development analysis requires an explicit request.
+## Disk use
+
+Run `python3 skills/video-editor/scripts/storage.py status` to list managed projects, shared proxies and retained records. Preview project cleanup with `python3 skills/video-editor/scripts/storage.py clean --project "$project"`. Append `--apply` to remove eligible cache files. [Project storage](skills/video-editor/references/storage.md) expires idle workspaces after 30 days on subsequent use. Keep all project dependencies and deliverables outside caches.
+
+Development [measurement history](tools/README.md) is off by default. Set `VIDEO_EDITOR_AUDIT_HISTORY=1` to enable it locally.
 
 ## Privacy and development
 

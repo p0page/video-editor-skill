@@ -1,11 +1,12 @@
 # Local survey and resume
 
-Use the same project-specific working folder across turns. Supply only selected original videos, as absolute arguments or a JSON list of paths or objects with path. For an updated batch retain the full inventory, or choose a new output directory for additions. An index represents its most recent input list. Preserve existing work directories across conversations.
+Use the same [project ID](storage.md) across turns. Supply only selected original videos, as absolute arguments or a JSON list of paths or objects with path. For an updated batch retain the full inventory, or choose a new output directory for additions. An index represents its most recent input list. Preserve existing work directories across conversations.
 
-Run from the skill directory with absolute paths in INVENTORY and OUT:
+Run from the skill directory with absolute paths in INVENTORY. Use `--out` instead of `--project` only for a separate unmanaged directory.
 
 ```sh
-python3 scripts/survey.py scan --inventory "$INVENTORY" --out "$OUT"
+python3 scripts/survey.py scan --inventory "$INVENTORY" --project "$PROJECT_ID"
+OUT="$(python3 scripts/storage.py path --project "$PROJECT_ID")"
 python3 scripts/overview.py "$OUT/index.json"
 python3 scripts/overview.py "$OUT/index.json" --status
 ```

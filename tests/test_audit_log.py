@@ -98,8 +98,10 @@ class AuditLogTest(unittest.TestCase):
                                   env=env,check=True,capture_output=True)
         invoke(ROOT/'tools/replay.py','--tuning',str(params))
         self.assertFalse(list(self.work.rglob('runs.sqlite3')))
+        env.pop('VIDEO_EDITOR_AUDIT_HISTORY',None)
+        disabled = invoke(SCRIPTS/'joins.py')
+        self.assertFalse(list(self.work.rglob('runs.sqlite3')))
+        env['VIDEO_EDITOR_AUDIT_HISTORY'] = '1'
         normal = invoke(SCRIPTS/'joins.py')
         self.assertEqual(len(list(self.work.rglob('runs.sqlite3'))),1)
-        env['VIDEO_EDITOR_AUDIT_HISTORY'] = '0'
-        disabled = invoke(SCRIPTS/'joins.py')
         self.assertEqual((normal.stdout,normal.stderr),(disabled.stdout,disabled.stderr))

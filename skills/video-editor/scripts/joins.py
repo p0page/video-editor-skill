@@ -5,14 +5,15 @@ from collections import Counter
 from fractions import Fraction
 import hashlib
 import json
+import os
 from pathlib import Path
 
-import audit_log
 import boundaries
 import captions
 import media
 import overview
 import review
+import storage
 from placements import continuous, dialogue, lanes, normalize, uncovered
 from survey import SECOND, key_for, read_json, write_json
 
@@ -312,7 +313,9 @@ def sync_checks(tracks):
 
 def audit(plan, out, sheets=False):
     result = _analyze(plan, out, sheets, boundaries.settings())
-    audit_log.record(plan, result, out)
+    if os.environ.get('VIDEO_EDITOR_AUDIT_HISTORY') == '1':
+        import audit_log
+        audit_log.record(plan, result, out)
     return result
 
 
@@ -500,7 +503,9 @@ def load_plan(path, timeline=None, *, only=None, caption_revision=None):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('plan', type=Path)
-    parser.add_argument('--out',required=True,type=Path)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument('--out',type=Path)
+    target.add_argument('--project')
     parser.add_argument('--snapshot',type=Path,help='Full ChatCut JSON, FCPXML or FCPXMLD for a fresh readback')
     parser.add_argument('--only',nargs='+',choices=CHECKS,help='Run only these checks (default: full audit)')
     parser.add_argument('--caption-revision',help='Current independent revision for detached caption pages')
@@ -511,11 +516,12 @@ if __name__ == '__main__':
     if args.render and not args.snapshot:
         parser.error('--render requires --snapshot')
     plan = load_plan(args.plan,args.snapshot,only=args.only,caption_revision=args.caption_revision)
-    result = audit(plan,args.out,args.sheets)
-    if args.render:
-        result['summary']['render'] = media.compare_render(
-            args.render, plan['fps'], plan['snapshot']['duration'], bool(plan['sound'] or plan.get('additional_sound')))
-    write_json(args.out/'joins.json',result)
+    with storage.workspace(args.project, args.out) as args.out:
+        result = audit(plan,args.out,args.sheets)
+        if args.render:
+            result['summary']['render'] = media.compare_render(
+                args.render, plan['fps'], plan['snapshot']['duration'], bool(plan['sound'] or plan.get('additional_sound')))
+        write_json(args.out/'joins.json',result)
     summary = result['summary'].copy()
     # Avoid printing zeroes for tests the caller did not ask to run.
     fields = dict(sync=['sync_risks'], picture=['picture_clips','connected_clips','omissions'],

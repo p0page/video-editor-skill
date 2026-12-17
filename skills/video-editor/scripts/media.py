@@ -4,26 +4,23 @@
 import argparse
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
-import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import time
 import shutil
 import subprocess
 import sys
 import tempfile
 
+import storage
+
 
 US_PER_SECOND = 1_000_000
 MIB = 1024 * 1024
 PROXY_WINDOW_US = 120 * US_PER_SECOND
-CACHE_DIR = Path.home() / "Library" / "Caches" / "video-editor"
-OLD_CACHE = CACHE_DIR.with_name("chatcut-native-video")
-if OLD_CACHE.is_dir() and not CACHE_DIR.exists():
-    CACHE_DIR = OLD_CACHE
+CACHE_DIR = storage.CACHE_DIR
 CHATCUT_HELPERS = Path(
     "/Applications/ChatCut.app/Contents/Frameworks/"
     "Electron Framework.framework/Helpers"
@@ -195,40 +192,6 @@ def encode(source, output, start, end, bitrate, video, audio):
     run(cmd)
 
 
-# Cache identities are independent of the model's viewing interval.
-CACHE_LIMIT = 20 * 1024**3
-MIN_FREE = 10 * 1024**3
-MAX_AGE = 30 * 86400
-LEASE = 3600  # time for the host to ingest a returned file
-
-
-def clean_cache(root, protected, reserve=0):
-    """Caller holds the cache lock. Only remove files owned by this script."""
-    root = root.resolve()
-    protected = {p.resolve() for p in protected}
-    now = time.time()
-    items = []
-    for entry in root.iterdir():
-        if entry.is_symlink() or not entry.is_file():
-            continue
-        if not re.fullmatch(r"v2-[0-9a-f]{64}-[0-9]+\.mp4", entry.name):
-            continue
-        st = entry.stat()
-        items.append((st.st_mtime, st.st_size, entry))
-    total = sum(size for _, size, _ in items)
-    for touched, size, path in sorted(items):
-        if path in protected or now - touched < LEASE:
-            continue
-        if (now - touched <= MAX_AGE and total + reserve <= CACHE_LIMIT
-                and shutil.disk_usage(root).free >= MIN_FREE + reserve):
-            break
-        path.unlink(missing_ok=True)
-        total -= size
-    if reserve and (total + reserve > CACHE_LIMIT or
-                    shutil.disk_usage(root).free < MIN_FREE + reserve):
-        raise ValueError("Insufficient cache space. Free disk space or retry after active reads finish.")
-
-
 def read_info(path, out, origin, start, end, duration, length, hit, audio):
     return {
         "input_path": str(path), "path": str(out),
@@ -271,8 +234,7 @@ def prepare(args, path, identity, start, end, duration_us, video, audio):
     span, outputs = proxy_layout(root, identity, duration_us, limit, audio)
     parts = []
     # Serialize local encodes, including cleanup, across simultaneous requests.
-    with (root / ".video-editor.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with storage.pool_lock(root):
         if source_identity(path) != identity:
             raise ValueError("The source changed while waiting for the cache.")
         # A killed encoder may have left its private staging file behind.
@@ -286,7 +248,7 @@ def prepare(args, path, identity, start, end, duration_us, video, audio):
                 folder.rmdir()
         with tempfile.TemporaryDirectory(prefix=".video-editor-", dir=root) as tmp:
             protected = set(outputs[start // span:(end - 1) // span + 1]) | {path}
-            clean_cache(root, protected)
+            storage.reserve_space(root, protected)
             for i, out in enumerate(outputs):
                 lo, hi = i * span, min(duration_us, (i + 1) * span)
                 a, b = max(start, lo), min(end, hi)
@@ -303,7 +265,7 @@ def prepare(args, path, identity, start, end, duration_us, video, audio):
                     except ValueError:
                         pass
                 if not hit:
-                    clean_cache(root, protected, limit)
+                    storage.reserve_space(root, protected, limit)
                     bitrate = min(1600, limit * 8 * 85 * US_PER_SECOND //
                                   (100 * 1000 * (hi - lo)) - (96 if audio else 0))
                     scratch = Path(tmp) / "part.mp4"
@@ -327,6 +289,8 @@ def prepare(args, path, identity, start, end, duration_us, video, audio):
                     parts.append(read_info(path, out, lo, a, b, duration_us, length, hit, audio))
         if source_identity(path) != identity:
             raise ValueError("The source changed during preparation.")
+        if getattr(args, 'workspace', None):
+            storage.claim(args.workspace, [Path(p['path']) for p in parts])
     if len(parts) == 1:
         return parts[0]
     return {"input_path": str(path), "input_duration_us": duration_us, "parts": parts,
@@ -347,7 +311,9 @@ def main():
     plan.add_argument("--overlap-seconds", default="2")
     process.add_argument("--max-mib", type=int, default=24)
     process.add_argument("--proxy", action="store_true", help="Force proxy generation for the source")
-    process.add_argument("--cache-dir", type=Path, default=CACHE_DIR)
+    target = process.add_mutually_exclusive_group()
+    target.add_argument("--cache-dir", type=Path, default=CACHE_DIR)
+    target.add_argument("--project")
     args = parser.parse_args()
     try:
         path = args.path.expanduser().resolve(strict=True)
@@ -362,7 +328,11 @@ def main():
                 "has_audio": audio is not None, "windows": windows(args, start, end),
             }
         else:
-            result = prepare(args, path, identity, start, end, duration_us, video, audio)
+            if args.project:
+                with storage.workspace(args.project) as args.workspace:
+                    result = prepare(args, path, identity, start, end, duration_us, video, audio)
+            else:
+                result = prepare(args, path, identity, start, end, duration_us, video, audio)
         print(json.dumps(result, ensure_ascii=False))
     except (OSError, ValueError, InvalidOperation, OverflowError) as error:
         print(f"media.py: {error}", file=sys.stderr)

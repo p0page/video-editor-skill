@@ -14,6 +14,7 @@ import sys
 import tempfile
 
 import media
+import storage
 
 VERSION = 1
 SECOND = 1_000_000
@@ -138,7 +139,7 @@ def render(file, video, indices, directory, start):
                '-fps_mode','vfr','-q:v','4','-start_number',str(start),str(pattern)])
 
 
-def scan(src, dest):
+def scan(src, dest, *, managed=False):
     src = Path(src).expanduser().resolve(strict=True)
     identity = media.source_identity(src)
     key = key_for(identity)
@@ -153,7 +154,13 @@ def scan(src, dest):
                 return summary(report,info,True)
         length, v, a = media.probe(src)
         step = 250000 if length <= 5*SECOND else 500000 if length <= 15*SECOND else SECOND if length <= 60*SECOND else 3*SECOND
-        parts = inputs(src, identity, length, v, a)
+        if managed:
+            with storage.pool_lock(media.CACHE_DIR):
+                parts = inputs(src, identity, length, v, a)
+                if parts[0][0] != src:
+                    storage.claim(dest, [p[0] for p in parts])
+        else:
+            parts = inputs(src, identity, length, v, a)
         info = dict(key=key,version=VERSION,source=str(src),duration_us=length,
                     has_audio=bool(a),audio_index=a['index'] if a else None,
                     audio_streams=a.get('stream_count',1) if a else 0,step_us=step,scanned_frames=0,pages=[],cuts_us=[],
@@ -202,7 +209,7 @@ def batch(args):
     dest = args.out.expanduser().resolve()
     def run_one(path):
         try:
-            return scan(path,dest)
+            return scan(path,dest,managed=bool(args.project))
         except (OSError,ValueError,RuntimeError,subprocess.SubprocessError) as e:
             return dict(source=path,error=str(e))
     with ThreadPoolExecutor(3) as pool:
@@ -299,14 +306,18 @@ if __name__ == '__main__':
     s = sub.add_parser('scan')
     s.add_argument('paths',nargs='*')
     s.add_argument('--inventory',type=Path)
-    s.add_argument('--out',type=Path,required=True)
+    target = s.add_mutually_exclusive_group(required=True)
+    target.add_argument('--out',type=Path)
+    target.add_argument('--project')
     for name in ('next','note'):
         sub.add_parser(name).add_argument('report',type=Path)
     args = parser.parse_args()
     try:
         if args.cmd == 'scan':
-            sys.exit(batch(args))
-        result = observations(args.report, json.load(sys.stdin) if args.cmd == 'note' else None)
+            with storage.workspace(args.project, args.out) as args.out:
+                sys.exit(batch(args))
+        with storage.resume(args.report.parent.parent):
+            result = observations(args.report, json.load(sys.stdin) if args.cmd == 'note' else None)
         print(json.dumps(result,ensure_ascii=False))
     except (OSError, ValueError, KeyError, TypeError) as e:
         sys.exit('survey: '+str(e))

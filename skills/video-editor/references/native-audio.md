@@ -14,7 +14,7 @@ Choose windows and density for the question. `python3 scripts/media.py windows "
 
 ```javascript
 const evidence = await eval(load("video-editor/watch"))({
-  path: originalPath, start_us: 18000000, end_us: 22000000,
+  project: projectId, path: originalPath, start_us: 18000000, end_us: 22000000,
   fps: 3, resolution: 216, listen: true
 });
 store("video-editor/current-evidence", evidence);

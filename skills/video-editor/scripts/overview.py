@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 import media
+import storage
 from survey import SECOND, read_json, write_json, observations
 
 
@@ -121,11 +122,12 @@ if __name__ == '__main__':
     parser.add_argument('--status',action='store_true')
     parser.add_argument('--find',help='Literal search in source observations')
     args = parser.parse_args()
-    if args.find:
-        search(args.index,args.find)
-    elif args.status:
-        status(args.index)
-    elif args.record is None:
-        main(args.index.resolve(strict=True))
-    else:
-        record(args.index,args.record,json.load(sys.stdin))
+    with storage.resume(args.index.parent):
+        if args.find:
+            search(args.index,args.find)
+        elif args.status:
+            status(args.index)
+        elif args.record is None:
+            main(args.index.resolve(strict=True))
+        else:
+            record(args.index,args.record,json.load(sys.stdin))

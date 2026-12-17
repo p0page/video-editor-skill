@@ -93,10 +93,11 @@ def check(keep=False, backend='local', live=False):
         return 'pass','Temporary writes in cache and app support locations succeeded.'
     def proxy():
         import media
+        from storage import MIN_FREE
         parent = media.CACHE_DIR
         while not parent.exists():
             parent = parent.parent
-        if shutil.disk_usage(parent).free < media.MIN_FREE+24*media.MIB:
+        if shutil.disk_usage(parent).free < MIN_FREE+24*media.MIB:
             return 'fail','Proxy cache needs 10 GiB free plus space for a part.'
         with tempfile.TemporaryDirectory(dir=parent) as tmp:
             sample = smoke(Path(tmp))

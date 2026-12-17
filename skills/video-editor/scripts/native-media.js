@@ -1,5 +1,5 @@
 // functions.exec entry. Source time in integer microseconds. Raw media never goes into store().
-(async function watch({path,start_us,end_us,listen=false,review=false,fps=2,resolution=216,audio_index,preview}) {
+(async function watch({path,start_us,end_us,listen=false,review=false,fps=2,resolution=216,audio_index,preview,project}) {
   const audioReader = eval(load("video-editor/native-audio-reader"));
   if (!audioReader?.limits) throw new Error("Reload the viewing helpers.");
   const limits = audioReader.limits;
@@ -12,11 +12,14 @@
       !Number.isSafeInteger(end_us) || start_us<0 || end_us<=start_us || !Number.isFinite(fps) ||
       fps<=0 || (end_us-start_us)*fps>limits.frames*1e6 || (listen && end_us-start_us>limits.windowSeconds*1e6))
     throw new Error("Choose an absolute source and a window within the configured frame and audio budgets.");
+  if (project != null && (typeof project !== 'string' || !project.trim() || project.includes('\0')))
+    throw new Error("Expected a project ID");
   const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
   const script = load("video-editor/dir") + "/scripts/media.py";
   const cmd = "python3 " + quote(script) + " prepare " + quote(path) +
               " --start-us " + start_us + " --end-us " + end_us + " --max-mib " + limits.maxMiB +
-              (audio_index == null ? "" : " --audio-index " + audio_index);
+              (audio_index == null ? "" : " --audio-index " + audio_index) +
+              (project == null ? "" : " --project=" + quote(project));
   async function prep(force) {
     let r = await tools.exec_command({cmd:cmd + (force ? " --proxy" : ""), yield_time_ms:30000});
     let out = r.output;

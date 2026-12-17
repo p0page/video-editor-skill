@@ -4,7 +4,6 @@ from fractions import Fraction
 from functools import lru_cache
 import hashlib
 import json
-import os
 from pathlib import Path
 import sqlite3
 import time
@@ -95,8 +94,6 @@ def _append(group, data, now):
 
 
 def record(plan, report, out):
-    if os.environ.get('VIDEO_EDITOR_AUDIT_HISTORY') == '0':
-        return
     try:
         timeline = plan.get('snapshot',{}).get('timeline_id')
         backend = plan.get('snapshot',{}).get('backend','')
