@@ -12,6 +12,12 @@ SERVER = Path(os.environ.get('SPLICEKIT_MCP',
 
 
 def invoke(name, args):
+    if name == 'generate_fcpxml':
+        # SpliceKit silently uses 24 fps for unrecognized rate labels.
+        if any(type(args.get(k)) is not int or args[k] <= 0 for k in ('width', 'height')):
+            raise ValueError('Specify positive integer width and height for the new project')
+        if args.get('frame_rate') not in ('23.976','24','25','29.97','30','48','50','59.94','60'):
+            raise ValueError('Specify a supported frame_rate string or use custom FCPXML')
     with subprocess.Popen([str(SERVER)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding='utf8') as proc:
         def rpc(method, params, number=None):

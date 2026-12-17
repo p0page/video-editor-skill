@@ -228,6 +228,17 @@ class ProjectTest(unittest.TestCase):
         with patch.object(fcp_plan,'readback',side_effect=changed), self.assertRaisesRegex(ValueError,'changed'):
             self.load(project_uid='p')
 
+    def test_generator_rejects_implicit_project_defaults(self):
+        args = dict(width=3840, height=2160, frame_rate='29.97')
+        with patch.object(splicekit.subprocess, 'Popen') as start:
+            for field in args:
+                with self.assertRaisesRegex(ValueError,field):
+                    splicekit.invoke('generate_fcpxml',{k:v for k,v in args.items() if k != field})
+            for invalid in (dict(width=True),dict(height=0),dict(frame_rate='30000/1001'),dict(frame_rate=30)):
+                with self.assertRaises(ValueError):
+                    splicekit.invoke('generate_fcpxml',dict(args,**invalid))
+            start.assert_not_called()
+
     def test_mcp_forwards_one_call_and_handles_errors(self):
         stub = self.out/'mock-server'
         stub.write_text(f"""#!{sys.executable}
@@ -248,6 +259,8 @@ for line in sys.stdin:
 """)
         stub.chmod(0o700)
         with patch.object(splicekit,'SERVER',stub):
+            project = dict(width=3840, height=2160, frame_rate='29.97')
+            self.assertEqual(splicekit.invoke('generate_fcpxml',project),project)
             args = dict(action='blade',dry_run=True)
             self.assertEqual(splicekit.invoke('timeline_action',args),args)
             with self.assertRaisesRegex(ValueError,'unavailable'):

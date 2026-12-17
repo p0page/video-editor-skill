@@ -17,6 +17,8 @@ The active model makes editorial decisions from the brief, footage and confirmed
 
 ## Preserve the user's edit
 
+For new timelines, choose the format from the requested delivery or the main footage and intended display. Always specify width, height and frame rate explicitly, plus color space and audio settings where supported. If creation only opens a dialog or creates an empty timeline, set and verify the format before placing clips. Preserve the format of existing edits.
+
 Before editorial planning, read confirmed preferences and workflow agreements with `python3 scripts/taste.py read --project "$PROJECT_ID"`. Use the same local work ID across confirmed handoffs. Keep existing project scopes. Omit `--project` if unknown. Use tags and rule text to judge relevance to the intended edit. Add `--type technique` separately if useful. The current request takes precedence. Preferences never authorize uploads or exports.
 
 Refresh the target before writing. For changes since a handoff, optionally [compare snapshots](references/checks.md#compare-snapshots) and inspect ambiguous items in the editor. Preserve unrelated items, captions and intended links. Keep undo information and reread state before retrying an uncertain write. Report what changed and any material limits on what you actually saw, heard or verified.
