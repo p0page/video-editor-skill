@@ -16,7 +16,8 @@ ROOT = Path.home() / 'Library/Caches/video-editor'
 LEGACY = ROOT.with_name('chatcut-native-video')
 SUPPORT = Path.home() / 'Library/Application Support/video-editor'
 CACHE_DIR = LEGACY if LEGACY.is_dir() and (not ROOT.exists() or (LEGACY/'projects').is_dir()) else ROOT
-PROJECT_WINDOW = 30 * 86400
+PROXY_PRIORITY = 3 * 86400
+SCRATCH_TTL = 30 * 86400
 LEASE = 3600
 PROXY = re.compile(r'v2-[0-9a-f]{64}-[0-9]+\.mp4')
 OUTPUT = re.compile(
@@ -71,10 +72,9 @@ def projects():
             continue
 
 
-def recent_use(folder, now):
-    """Return the project's last use inside the shared retention window."""
-    used = (folder/'.project').stat().st_mtime
-    return used if now - used <= PROJECT_WINDOW else None
+def proxy_priority(last_used, now):
+    """A project can improve eviction order without triggering eviction."""
+    return last_used if now - last_used < PROXY_PRIORITY else 0
 
 
 @contextmanager
@@ -180,8 +180,8 @@ def reserve_space(root, protected, reserve=0):
     activity = {}
     if root == CACHE_DIR.resolve():
         for _, folder in projects():
-            used = recent_use(folder, now)
-            if used is not None:
+            used = proxy_priority((folder/'.project').stat().st_mtime, now)
+            if used:
                 for name in references(folder):
                     activity[name] = max(activity.get(name, 0), used)
     def priority(item):
@@ -209,8 +209,9 @@ def inventory():
                 other_bytes=size(p for p in children(root) if regular(p) and p.name not in proxies)))
     proxies = pool(CACHE_DIR)
     for name, folder in projects():
+        used = (folder/'.project').stat().st_mtime
         report['projects'].append(dict(project=name, path=str(folder), bytes=size(files(folder)),
-            last_used=int((folder/'.project').stat().st_mtime), active=recent_use(folder, now) is not None,
+            last_used=int(used), proxy_priority=bool(proxy_priority(used, now)),
             proxy_bytes=size(proxies[n] for n in references(folder) & proxies.keys())))
     for key in ('preferences','observations','audit-history'):
         report['retained'][key] = size(files(SUPPORT/key))
@@ -235,7 +236,7 @@ def clean(name=None, *, stale=False, proxies=False, apply=False):
         for key, folder in projects():
             marker = folder/'.project'
             refs = references(folder) & live.keys()
-            if (not stale and key != name) or (stale and recent_use(folder, now) is not None):
+            if (not stale and key != name) or (stale and now-marker.stat().st_mtime <= SCRATCH_TTL):
                 keep.update(refs)
                 continue
             with marker.open() as lease:
@@ -245,7 +246,7 @@ def clean(name=None, *, stale=False, proxies=False, apply=False):
                     report['busy'].append(key)
                     keep.update(refs)
                     continue
-                if stale and recent_use(folder, now) is not None:
+                if stale and now-marker.stat().st_mtime <= SCRATCH_TTL:
                     keep.update(refs)
                     continue
                 if not stale:

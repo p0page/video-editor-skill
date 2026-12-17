@@ -56,7 +56,7 @@ The [survey guide](skills/video-editor/references/survey.md) describes how to re
 
 ## Disk use
 
-Run `python3 skills/video-editor/scripts/storage.py status` to list managed projects, shared proxies and retained records. Preview project cleanup with `python3 skills/video-editor/scripts/storage.py clean --project "$project"`. Append `--apply` to remove eligible cache files. [Project storage](skills/video-editor/references/storage.md) clears idle analysis files after 30 days on subsequent use. Proxies stay cached until space is needed or you clear them. All proxies associated with a project used in the last 30 days get higher retention priority. Keep all project dependencies and deliverables outside caches.
+Run `python3 skills/video-editor/scripts/storage.py status` to list managed projects, shared proxies and retained records. Preview project cleanup with `python3 skills/video-editor/scripts/storage.py clean --project "$project"`. Append `--apply` to remove eligible cache files. [Project storage](skills/video-editor/references/storage.md) clears idle analysis files after 30 days on subsequent use. Proxies stay cached until space is needed or you clear them. All proxies associated with a project used in the last 72 hours get higher retention priority. Keep all project dependencies and deliverables outside caches.
 
 Development [measurement history](tools/README.md) is off by default. Set `VIDEO_EDITOR_AUDIT_HISTORY=1` to enable it locally.
 

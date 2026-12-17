@@ -88,16 +88,17 @@ class StorageTest(unittest.TestCase):
         storage.clean('busy',apply=True)
         self.assertFalse(a.exists())
 
-    def test_project_window_covers_all_proxies_and_scratch(self):
+    def test_proxy_priority_and_scratch_expiry_are_independent(self):
         a,b,orphan = [self.proxy(c) for c in 'abc']
         for p in (a,b):
             self.age(p,90)
         with storage.workspace('film') as folder:
             storage.claim(folder,[a,b])
             (folder/'index.json').touch()
-        cutoff = (folder/'.project').stat().st_mtime + 30*86400
-        with patch.object(storage.time,'time',return_value=cutoff), storage.pool_lock(self.root):
-            self.assertTrue(storage.inventory()['projects'][0]['active'])
+        last = (folder/'.project').stat().st_mtime
+        cutoff = last + 72*3600
+        with patch.object(storage.time,'time',return_value=cutoff-1), storage.pool_lock(self.root):
+            self.assertTrue(storage.inventory()['projects'][0]['proxy_priority'])
             self.assertEqual(storage.clean(stale=True)['files'],0)
             storage.reserve_space(self.root,set())
             self.assertTrue(all(p.exists() for p in (a,b,orphan)))
@@ -105,8 +106,14 @@ class StorageTest(unittest.TestCase):
                 storage.reserve_space(self.root,set())
             self.assertFalse(orphan.exists())
             self.assertTrue(a.exists() and b.exists())
-        with patch.object(storage.time,'time',return_value=cutoff+1):
-            self.assertFalse(storage.inventory()['projects'][0]['active'])
+        with patch.object(storage.time,'time',return_value=cutoff):
+            self.assertFalse(storage.inventory()['projects'][0]['proxy_priority'])
+            storage.clean(stale=True,apply=True)
+            with storage.pool_lock(self.root):
+                storage.reserve_space(self.root,set())
+            self.assertTrue((folder/'index.json').exists())
+            self.assertTrue(a.exists() and b.exists())
+        with patch.object(storage.time,'time',return_value=last+30*86400+1):
             storage.clean(stale=True,apply=True)
             self.assertFalse((folder/'index.json').exists())
             self.assertTrue(a.exists() and b.exists())
@@ -121,7 +128,7 @@ class StorageTest(unittest.TestCase):
         with storage.workspace('other') as other:
             storage.claim(other,[b,shared])
         self.age(returning/'.project',40)
-        self.age(other/'.project',3)
+        self.age(other/'.project',2)
         storage.clean(stale=True,apply=True)
         with storage.workspace('returning'), patch.object(storage,'CACHE_LIMIT',10), storage.pool_lock(self.root):
             storage.reserve_space(self.root,set())
@@ -133,11 +140,21 @@ class StorageTest(unittest.TestCase):
         self.age(old,60)
         with storage.workspace('old') as folder:
             storage.claim(folder,[old])
-        self.age(folder/'.project',31)
+        self.age(folder/'.project',4)
         with patch.object(storage,'CACHE_LIMIT',5), storage.pool_lock(self.root):
             storage.reserve_space(self.root,set())
         self.assertFalse(old.exists())
         self.assertTrue(other.exists())
+
+    def test_priority_does_not_override_capacity(self):
+        a,b = self.proxy('a'),self.proxy('b')
+        self.age(a,7)
+        with storage.workspace('current') as folder:
+            storage.claim(folder,[a,b])
+        with patch.object(storage,'CACHE_LIMIT',5), storage.pool_lock(self.root):
+            storage.reserve_space(self.root,set())
+        self.assertFalse(a.exists())
+        self.assertTrue(b.exists())
 
     def test_evict_only_unused_proxies_under_pressure(self):
         first,second,recent = [self.proxy(c) for c in 'abc']
